@@ -64,6 +64,8 @@ Date: 2026-12-23 · Host: macOS arm64, Apple M4, 16 GB RAM
 - Object / Face / Edge / Vertex mesh picking with local coordinates, element IDs, triangle area and edge length readout.
 - Updated import UI and accepted formats; preserved flow, strength and SIMP topology studies.
 - Regression tests passed on demo nozzle, multi-body STEP assembly, 3MF, OBJ, PLY and lightsaber STL files.
+- UI refreshed using Toolkit reference: transparent top-bar navigation (no sidebar), full-viewport transparent Canvas, floating glass inspector, mobile layout.
+- Generative design extended with an Anton-style narrow-band active set and real density/stress colour maps on the 3D model. Full Blender/Taichi Anton cannot run in this static browser; see `docs/ANTON.md`.
 
 ## Honest Stage 1 limitations
 

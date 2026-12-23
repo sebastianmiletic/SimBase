@@ -10,6 +10,7 @@ export interface TopologyInput {
   targetSF: number
   nelx: number
   material: Material
+  narrowBand?: boolean
 }
 
 export interface TopologyResult {
@@ -37,7 +38,12 @@ export interface TopologyResult {
   material: Material
   loadN: number
   gridLabel: string
+  stressMPa: Float32Array
+  narrowBand: boolean
+  bandCount: number
 }
+
+export type TopologyColorMode = 'density' | 'stress' | 'mono'
 
 const NU = 0.3
 const EMIN = 1e-6
@@ -295,6 +301,7 @@ function updateOC(
   ne: number,
   volumeTarget: number,
   move = 0.2,
+  band: Uint8Array | null = null,
 ): { rho: Float64Array; lambda: number } {
   let l1 = 1e-9
   let l2 = 1e9
@@ -304,6 +311,11 @@ function updateOC(
     lambda = 0.5 * (l1 + l2)
     let sum = 0
     for (let e = 0; e < ne; e++) {
+      if (band && !band[e]) {
+        next[e] = rho[e]
+        sum += rho[e]
+        continue
+      }
       const be = Math.max(0, -dc[e]) / lambda
       const factor = Math.sqrt(be)
       const cand = Math.min(1, Math.max(0.001, Math.max(rho[e] - move, Math.min(rho[e] + move, rho[e] * factor))))
@@ -314,6 +326,47 @@ function updateOC(
     else l2 = lambda
   }
   return { rho: next, lambda }
+}
+
+// Anton-style narrow band: after the initial design settles, evolve only cells
+// near the solid/void interface (dilated by one neighbourhood) and freeze the
+// deep interior/void. This mirrors the narrow-band active-set idea in Anton
+// (spgrid_topo_opt) as a browser-side 2D adaptation.
+function narrowBandMask(rho: Float64Array, nelx: number, nely: number): { mask: Uint8Array | null; count: number } {
+  const ne = nelx * nely
+  const core = new Uint8Array(ne)
+  let count = 0
+  for (let e = 0; e < ne; e++) {
+    const r = rho[e]
+    if (r > 0.04 && r < 0.96) {
+      core[e] = 1
+      count++
+    }
+  }
+  if (count === 0 || count > ne * 0.72) return { mask: null, count: ne }
+  const mask = new Uint8Array(ne)
+  for (let j = 0; j < nely; j++) {
+    for (let i = 0; i < nelx; i++) {
+      const e = j * nelx + i
+      if (core[e]) {
+        mask[e] = 1
+        continue
+      }
+      for (let dj = -1; dj <= 1 && !mask[e]; dj++) {
+        for (let di = -1; di <= 1; di++) {
+          const ii = i + di
+          const jj = j + dj
+          if (ii >= 0 && ii < nelx && jj >= 0 && jj < nely && core[jj * nelx + ii]) {
+            mask[e] = 1
+            break
+          }
+        }
+      }
+    }
+  }
+  let bandCount = 0
+  for (const v of mask) bandCount += v
+  return { mask, count: bandCount }
 }
 
 function elementEnergies(u: Float64Array, model: LoadCase, Ke: number[], nelx: number, nely: number): Float64Array {
@@ -343,7 +396,7 @@ function computeStresses(
   ay: number,
   E: number,
   nu: number,
-): { max: number; p99: number; values: number[] } {
+): { max: number; p99: number; values: number[]; elementMPa: Float64Array } {
   const D = [
     [E / (1 - nu * nu), (E * nu) / (1 - nu * nu), 0],
     [(E * nu) / (1 - nu * nu), E / (1 - nu * nu), 0],
@@ -362,6 +415,7 @@ function computeStresses(
   }
   const ed = model.elemDofs
   const values: number[] = []
+  const elementMPa = new Float64Array(nelx * nely)
   for (let e = 0; e < nelx * nely; e++) {
     if (!active[e]) continue
     const base = e * 8
@@ -375,12 +429,13 @@ function computeStresses(
     const sy = D[1][0] * eps[0] + D[1][1] * eps[1]
     const txy = D[2][2] * eps[2]
     const vm = Math.sqrt(Math.max(0, sx * sx - sx * sy + sy * sy + 3 * txy * txy))
+    elementMPa[e] = vm
     values.push(vm)
   }
   values.sort((a, b) => a - b)
   const max = values.length ? values[values.length - 1] : 0
   const p99 = values.length ? values[Math.min(values.length - 1, Math.floor(values.length * 0.99))] : 0
-  return { max, p99, values }
+  return { max, p99, values, elementMPa }
 }
 
 function keepLargestComponent(active: Uint8Array, nelx: number, nely: number): Uint8Array {
@@ -425,36 +480,91 @@ function keepLargestComponent(active: Uint8Array, nelx: number, nely: number): U
   return out
 }
 
-export function buildTopologyGeometry(active: Uint8Array, nelx: number, nely: number, L: number, H: number, thickness: number): THREE.BufferGeometry {
+function buildGeometryInternal(
+  active: Uint8Array,
+  nelx: number,
+  nely: number,
+  L: number,
+  H: number,
+  thickness: number,
+  colorAt?: (element: number) => [number, number, number],
+): THREE.BufferGeometry {
   const ax = L / nelx
   const ay = H / nely
   const z0 = -thickness / 2
   const z1 = thickness / 2
   const positions: number[] = []
+  const colors: number[] = []
   const at = (i: number, j: number) => (i >= 0 && i < nelx && j >= 0 && j < nely && active[j * nelx + i] ? 1 : 0)
-  const tri = (a: number[], b: number[], c: number[]) => { positions.push(...a, ...b, ...c) }
+  const tri = (a: number[], b: number[], c: number[], element: number) => {
+    positions.push(...a, ...b, ...c)
+    if (colorAt) {
+      const color = colorAt(element)
+      for (let k = 0; k < 3; k++) colors.push(color[0] / 255, color[1] / 255, color[2] / 255)
+    }
+  }
   for (let j = 0; j < nely; j++) {
     for (let i = 0; i < nelx; i++) {
-      if (!active[j * nelx + i]) continue
+      const element = j * nelx + i
+      if (!active[element]) continue
       const xa = i * ax
       const xb = xa + ax
       const ya = j * ay
       const yb = ya + ay
       // +Z and -Z
-      tri([xa, ya, z1], [xb, ya, z1], [xb, yb, z1]); tri([xa, ya, z1], [xb, yb, z1], [xa, yb, z1])
-      tri([xa, ya, z0], [xb, yb, z0], [xb, ya, z0]); tri([xa, ya, z0], [xa, yb, z0], [xb, yb, z0])
-      if (!at(i + 1, j)) { tri([xb, ya, z0], [xb, yb, z0], [xb, yb, z1]); tri([xb, ya, z0], [xb, yb, z1], [xb, ya, z1]) }
-      if (!at(i - 1, j)) { tri([xa, ya, z0], [xa, yb, z1], [xa, yb, z0]); tri([xa, ya, z0], [xa, ya, z1], [xa, yb, z1]) }
-      if (!at(i, j + 1)) { tri([xa, yb, z0], [xa, yb, z1], [xb, yb, z1]); tri([xa, yb, z0], [xb, yb, z1], [xb, yb, z0]) }
-      if (!at(i, j - 1)) { tri([xa, ya, z0], [xb, ya, z0], [xb, ya, z1]); tri([xa, ya, z0], [xb, ya, z1], [xa, ya, z1]) }
+      tri([xa, ya, z1], [xb, ya, z1], [xb, yb, z1], element)
+      tri([xa, ya, z1], [xb, yb, z1], [xa, yb, z1], element)
+      tri([xa, ya, z0], [xb, yb, z0], [xb, ya, z0], element)
+      tri([xa, ya, z0], [xa, yb, z0], [xb, yb, z0], element)
+      if (!at(i + 1, j)) { tri([xb, ya, z0], [xb, yb, z0], [xb, yb, z1], element); tri([xb, ya, z0], [xb, yb, z1], [xb, ya, z1], element) }
+      if (!at(i - 1, j)) { tri([xa, ya, z0], [xa, yb, z1], [xa, yb, z0], element); tri([xa, ya, z0], [xa, ya, z1], [xa, yb, z1], element) }
+      if (!at(i, j + 1)) { tri([xa, yb, z0], [xa, yb, z1], [xb, yb, z1], element); tri([xa, yb, z0], [xb, yb, z1], [xb, yb, z0], element) }
+      if (!at(i, j - 1)) { tri([xa, ya, z0], [xb, ya, z0], [xb, ya, z1], element); tri([xa, ya, z0], [xb, ya, z1], [xa, ya, z1], element) }
     }
   }
   const geometry = new THREE.BufferGeometry()
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  if (colorAt) geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
   geometry.computeVertexNormals()
   geometry.computeBoundingBox()
   geometry.computeBoundingSphere()
   return geometry
+}
+
+export function buildTopologyGeometry(active: Uint8Array, nelx: number, nely: number, L: number, H: number, thickness: number): THREE.BufferGeometry {
+  return buildGeometryInternal(active, nelx, nely, L, H, thickness)
+}
+
+const TOPOLOGY_STOPS: Array<[number, [number, number, number]]> = [
+  [0, [26, 55, 104]],
+  [0.28, [35, 121, 160]],
+  [0.52, [72, 181, 166]],
+  [0.76, [235, 183, 83]],
+  [1, [230, 88, 55]],
+]
+
+export function topologyColorRGB(t: number): [number, number, number] {
+  const x = Math.max(0, Math.min(1, t))
+  for (let i = 1; i < TOPOLOGY_STOPS.length; i++) {
+    const [t1, c1] = TOPOLOGY_STOPS[i]
+    const [t0, c0] = TOPOLOGY_STOPS[i - 1]
+    if (x <= t1) {
+      const f = (x - t0) / Math.max(1e-9, t1 - t0)
+      return [c0[0] + (c1[0] - c0[0]) * f, c0[1] + (c1[1] - c0[1]) * f, c0[2] + (c1[2] - c0[2]) * f]
+    }
+  }
+  return TOPOLOGY_STOPS[TOPOLOGY_STOPS.length - 1][1]
+}
+
+export function buildColoredTopologyGeometry(result: TopologyResult, mode: TopologyColorMode): THREE.BufferGeometry {
+  if (mode === 'mono') return buildTopologyGeometry(result.active, result.nelx, result.nely, result.lengthMm, result.heightMm, result.thicknessMm)
+  const maxStress = Math.max(result.maxStressMPa, 1e-9)
+  return buildGeometryInternal(result.active, result.nelx, result.nely, result.lengthMm, result.heightMm, result.thicknessMm, (element) => {
+    const t = mode === 'density'
+      ? Math.max(0, Math.min(1, (result.density[element] - 0.42) / 0.58))
+      : Math.max(0, Math.min(1, result.stressMPa[element] / maxStress))
+    return topologyColorRGB(t)
+  })
 }
 
 export async function runTopologyDesign(
@@ -463,6 +573,7 @@ export async function runTopologyDesign(
   iterations = 58,
 ): Promise<TopologyResult> {
   const { loadN, lengthMm, heightMm, thicknessMm, volumeFraction, targetSF, nelx, material } = input
+  const useNarrowBand = input.narrowBand ?? true
   const nely = Math.max(10, Math.round((nelx * heightMm) / lengthMm))
   const ne = nelx * nely
   const ndof = 2 * (nelx + 1) * (nely + 1)
@@ -477,7 +588,9 @@ export async function runTopologyDesign(
   const volumeTarget = volumeFraction * ne
   let convergence = 1
   const complianceHistory: number[] = []
-  let solved = 0
+  const bandStart = Math.max(8, Math.min(12, Math.floor(iterations * 0.22)))
+  let bandCount = 0
+  let activeBand: Uint8Array | null = null
 
   for (let it = 0; it < iterations; it++) {
     const rhoTilde = filterField(rho, filter, ne)
@@ -485,12 +598,16 @@ export async function runTopologyDesign(
     for (let e = 0; e < ne; e++) EeField[e] = EMIN + Math.pow(rhoTilde[e], PENAL) * (1 - EMIN)
     const solvedNow = solveLinear(rhoTilde, optCase, KeUnit, nelx, nely, u, 1e-8, 900)
     u = solvedNow.u
-    solved = solvedNow.iterations
     const energies = elementEnergies(u, optCase, KeUnit, nelx, nely)
     const dcRaw = new Float64Array(ne)
     for (let e = 0; e < ne; e++) dcRaw[e] = -PENAL * Math.pow(Math.max(rhoTilde[e], 1e-9), PENAL - 1) * (1 - EMIN) * energies[e]
     const dc = filterSensitivity(dcRaw, filter, ne)
-    const { rho: next } = updateOC(rho, dc, ne, volumeTarget, 0.2)
+    if (useNarrowBand && it >= bandStart) {
+      const band = narrowBandMask(rhoTilde, nelx, nely)
+      activeBand = band.mask
+      bandCount = band.count
+    }
+    const { rho: next } = updateOC(rho, dc, ne, volumeTarget, 0.2, activeBand)
     let change = 0
     for (let e = 0; e < ne; e++) change = Math.max(change, Math.abs(next[e] - rho[e]))
     convergence = change
@@ -556,6 +673,9 @@ export async function runTopologyDesign(
     material,
     loadN,
     gridLabel,
+    stressMPa: Float32Array.from(stress.elementMPa),
+    narrowBand: useNarrowBand,
+    bandCount,
   }
 }
 

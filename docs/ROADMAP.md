@@ -12,7 +12,7 @@ This roadmap separates **working numerical features** from staged integrations t
 | 3 | CalculiX linear/nonlinear FEA, point-wise results, deformations | **Planned / not started** |
 | 4 | OpenFOAM-14 laminar CFD, fluid domains, boundaries, actual fields/streamlines | **Planned / not started** |
 | 5 | Turbulence, transient CFD, advanced transport | **Planned / not started** |
-| 6 | 3D topology optimisation with TopOpt.jl/MMA and re-analysis | **Planned**; current 2D SIMP is real but stays a screening tool |
+| 6 | 3D topology optimisation with TopOpt.jl/MMA and re-analysis | **Planned**; current 2D Anton-style narrow-band SIMP with density/stress colours is real but stays a screening tool |
 | 7 | Thermal, modal, buckling, contact, calculator suite expansion | **Planned / not started** |
 | 8 | Solver job orchestration, caching, projects, report export, benchmarking | **Partially planned** |
 
@@ -70,7 +70,7 @@ Planned implementation:
 
 ## Stage 6 — True 3D generative design
 
-- Keep current 2D SIMP (Q4, density filter, OC) as validated screening.
+- Keep current 2D Anton-style narrow-band SIMP (Q4, density filter, OC, density/stress colours) as validated screening; full Anton Blender/Taichi and implicit surfaces are future work.
 - Add 3D SIMP/MMA via TopOpt.jl service or a Python/Julia optimiser adapter.
 - Imported design domain with non-design regions, supports and load cases.
 - Objectives: min compliance/mass, stress/displacement constraints; multiple load cases; symmetry/extrusion/minimum-member/manufacturing constraints.

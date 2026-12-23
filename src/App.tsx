@@ -41,7 +41,7 @@ import {
 } from './lib/butane'
 import { effectiveUltimate, effectiveYield, MATERIALS, MATERIAL_BY_ID } from './lib/materials'
 import { buildFlowColoredGeometry, runAxisymmetricFlow, type FlowAxis, type FlowResult } from './lib/flow'
-import { downloadTopologyStl, runTopologyDesign, type TopologyResult } from './lib/topology'
+import { buildColoredTopologyGeometry, downloadTopologyStl, runTopologyDesign, type TopologyColorMode, type TopologyResult } from './lib/topology'
 
 type Tab = 'model' | 'flow' | 'strength' | 'generative'
 type GridKey = 'draft' | 'balanced' | 'fine'
@@ -82,9 +82,9 @@ const PAGE_META: Record<Tab, { kicker: string; title: string; description: strin
     description: 'Screen pressure-vessel stress, effective material strength and a tensile coupon against your selected printed or metal variant.',
   },
   generative: {
-    kicker: '04 / GENERATIVE',
+    kicker: '04 / GENERATIVE · ANTON NARROW-BAND',
     title: 'Only where the load path needs it.',
-    description: 'Actual SIMP topology optimization: fix the left edge, load the right edge, minimize compliance under a material budget and export the generated solid as STL.',
+    description: 'Anton-style narrow-band topology optimisation. Minimise compliance, colour the design by density or stress, export STL.',
   },
 }
 
@@ -185,6 +185,7 @@ export default function App() {
   const [topoProgress, setTopoProgress] = useState(0)
   const [topoError, setTopoError] = useState<string | null>(null)
   const [topoRunToken, setTopoRunToken] = useState(0)
+  const [topoColorMode, setTopoColorMode] = useState<TopologyColorMode>('density')
 
   const material = MATERIAL_BY_ID[materialId]
   const genMaterial = MATERIAL_BY_ID[genMaterialId]
@@ -326,7 +327,7 @@ export default function App() {
     }
   }, [tab, genLoad, genLength, genHeight, genThickness, genVolume, genTargetSF, genMaterial, topoGridKey, topoRunToken])
 
-  const generatedGeometry = topo?.geometry ?? null
+  const generatedGeometry = useMemo(() => (topo ? buildColoredTopologyGeometry(topo, topoColorMode) : null), [topo, topoColorMode])
 
   const flowGeometry = useMemo(() => {
     if (!model || !flow) return null
@@ -399,221 +400,204 @@ export default function App() {
 
   return (
     <div className="app">
-      <aside className="sidebar">
-        <div className="brand">
+      <header className="topbar">
+        <button className="brand" type="button" onClick={() => setTab('model')} aria-label="SimBase geometry">
           <span className="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 28 28" fill="none">
-              <path d="M4 7.5c4.5-3.2 15.5-3.2 20 0" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-              <path d="M4 14c4.5-3.2 15.5-3.2 20 0" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-              <path d="M4 20.5c4.5-3.2 15.5-3.2 20 0" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-              <circle cx="20.5" cy="14" r="2.2" fill="var(--accent)" />
+              <path d="M3.5 8.5c4.5-3.2 15.5-3.2 21 0" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+              <path d="M3.5 14c4.5-3.2 15.5-3.2 21 0" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+              <path d="M3.5 19.5c4.5-3.2 15.5-3.2 21 0" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
             </svg>
           </span>
-          <div>
-            <div className="brand-name">SimBase</div>
-            <div className="brand-sub">engineering workbench</div>
+          <span className="brand-name">SimBase</span>
+        </button>
+
+        <nav className="top-nav" aria-label="Workbench">
+          {SECTIONS.map((section) => (
+            <button
+              key={section.id}
+              type="button"
+              className={`top-tab ${tab === section.id ? 'active' : ''}`}
+              onClick={() => { setTab(section.id); if (section.id === 'flow') setCutaway(true) }}
+            >
+              {section.label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="top-actions">
+          <button className="btn btn-glass" onClick={() => void loadDemo()} disabled={importBusy}>
+            <Play size={13} /> Load demo
+          </button>
+          <button className="btn btn-dark" onClick={() => inputRef.current?.click()} disabled={importBusy}>
+            <Upload size={13} /> {importBusy ? 'Reading…' : 'Import model'}
+          </button>
+        </div>
+      </header>
+
+      <section
+        className={`stage ${dragging ? 'dragging' : ''}`}
+        onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={onDrop}
+      >
+        <div className={`stage-title ${hasStageGeometry ? '' : 'is-empty'}`}>
+          <span className="kicker">{page.kicker}</span>
+          <h1>{page.title}</h1>
+          <p>{page.description}</p>
+          <div className="engine-status">
+            <span className={`status-dot ${engineBusy ? 'busy' : tab === 'generative' ? (topo ? 'ok' : '') : flow ? 'ok' : ''}`} />
+            <span>{engineText}</span>
           </div>
         </div>
 
-        <div className="nav-label">Workbench</div>
-        <nav className="nav">
-          {SECTIONS.map((section) => {
-            const Icon = section.icon
-            const active = tab === section.id
-            return (
-              <button key={section.id} className={`nav-item ${active ? 'active' : ''}`} onClick={() => { setTab(section.id); if (section.id === 'flow') setCutaway(true) }}>
-                <span className="nav-no">{section.no}</span>
-                <Icon size={15} strokeWidth={1.7} />
-                <span>{section.label}</span>
-                {active && <ChevronRight size={14} className="nav-chevron" />}
-              </button>
-            )
-          })}
-        </nav>
-
-        <div className="nav-label">Project</div>
-        <button className="project-card" onClick={() => inputRef.current?.click()}>
-          <span className="project-icon"><FileBox size={17} strokeWidth={1.6} /></span>
-          <span className="project-copy">
-            <span className="project-name">{model ? model.name : 'No model loaded'}</span>
-            <span className="project-meta">{model ? `${model.format.toUpperCase()} · ${fmtInt(model.stats.triangles)} tris · ${model.components.length} ${model.components.length === 1 ? 'body' : 'bodies'}` : '10 formats · local only'}</span>
-          </span>
-          <Upload size={13} className="project-upload" />
-        </button>
-
-        {model && (
-          <div className="component-browser">
-            <div className="component-head">
-              <span className="nav-label">Components</span>
-              {isolatedId && <button className="link-btn" onClick={() => setIsolatedId(null)}>Show all</button>}
-            </div>
-            <div className="component-list">
-              {model.components.map((component, index) => {
-                const hidden = hiddenIds.has(component.id) || (!!isolatedId && isolatedId !== component.id)
-                const active = selectedPartId === component.id
-                return (
-                  <div key={component.id} className={`component-row ${active ? 'on' : ''} ${hidden ? 'dim' : ''}`}>
-                    <button className="component-main" onClick={() => { setSelectedPartId(component.id); setSelectionMode('body'); setPicked(null) }}>
-                      <span className="component-swatch" style={{ background: active ? 'var(--accent)' : '#6a7f85' }} />
-                      <span className="component-copy">
-                        <span className="component-name">{component.name}</span>
-                        <span className="component-meta">{fmtInt(component.stats.triangles)} tris · {component.diagnostics.watertight ? 'closed' : summarizeDiagnostics(component.diagnostics)}</span>
-                      </span>
-                    </button>
-                    <button className="icon-btn" aria-label={hidden ? 'Show component' : 'Hide component'} title={hidden ? 'Show component' : 'Hide component'} onClick={() => togglePart(component.id)}>
-                      {hidden ? <EyeOff size={13} /> : <Eye size={13} />}
-                    </button>
-                    <button className={`icon-btn ${isolatedId === component.id ? 'active' : ''}`} aria-label="Isolate component" title="Isolate component" onClick={() => toggleIsolate(component.id)}>
-                      <Focus size={13} />
-                    </button>
-                  </div>
-                )
-              })}
-            </div>
+        {error && (
+          <div className="alert" role="alert">
+            <TriangleAlert size={15} /> <span>{error}</span>
           </div>
         )}
 
-        <div className="sidebar-foot">
-          <div className="session-line"><span className="live-dot" /> Local session · nothing uploaded</div>
-          <div className="version-line">SimBase 0.1 · browser workbench</div>
-        </div>
-      </aside>
-
-      <div className="workspace">
-        <header className="topbar">
-          <div className="crumbs">
-            <span>Workspace</span>
-            <span className="crumb-sep">/</span>
-            <span className="crumb-active">{SECTIONS.find((s) => s.id === tab)?.label}</span>
-            {model && <span className="file-chip">{model.name}</span>}
-          </div>
-          <div className="top-actions">
-            <button className="btn btn-ghost" onClick={() => void loadDemo()} disabled={importBusy}>
-              <Play size={13} /> Load demo nozzle
-            </button>
-            <button className="btn btn-dark" onClick={() => inputRef.current?.click()} disabled={importBusy}>
-              <Upload size={13} /> {importBusy ? 'Reading…' : 'Import model'}
-            </button>
-          </div>
-        </header>
-
-        <main className="page">
-          <div className="page-head">
-            <div>
-              <div className="kicker">{page.kicker}</div>
-              <h1>{page.title}</h1>
-              <p>{page.description}</p>
-            </div>
-            <div className="engine-status">
-              <span className={`status-dot ${engineBusy ? 'busy' : tab === 'generative' ? (topo ? 'ok' : '') : flow ? 'ok' : ''}`} />
-              <span>{engineText}</span>
+        {hasStageGeometry ? (
+          <Viewer
+            key={`${model?.name ?? 'generated'}-${model?.stats.triangles ?? ''}-${isGenerative ? `gen-${topoColorMode}` : tab}`}
+            geometry={activeGeometry}
+            parts={!isGenerative ? visibleParts : undefined}
+            flowGeometry={!isGenerative ? flowGeometry : null}
+            overlay={!isGenerative && tab === 'flow' && overlay && !!flowGeometry}
+            cutaway={!isGenerative && cutaway}
+            planeY={model?.stats.center.y ?? 0}
+            dark={false}
+            compact={isGenerative}
+            selectionMode={!isGenerative ? selectionMode : undefined}
+            selectedPartId={selectedPartId}
+            selection={picked}
+            onPick={!isGenerative ? (hit) => { setPicked(hit); if (hit) setSelectedPartId(hit.partId) } : undefined}
+          />
+        ) : model && !isGenerative ? (
+          <div className="empty-state">
+            <div className="empty-icon"><EyeOff size={26} strokeWidth={1.4} /></div>
+            <h2>All bodies hidden</h2>
+            <p>Show a component from the inspector to inspect it.</p>
+            <div className="empty-actions">
+              <button className="btn btn-dark" onClick={() => { setHiddenIds(new Set()); setIsolatedId(null) }}><Eye size={14} /> Show all bodies</button>
             </div>
           </div>
-
-          {error && (
-            <div className="alert" role="alert">
-              <TriangleAlert size={15} /> <span>{error}</span>
+        ) : isGenerative ? (
+          <div className="empty-state">
+            <div className="empty-icon"><Sparkles size={26} strokeWidth={1.4} /></div>
+            <h2>{topoError ? 'Topology failed' : topoBusy ? 'Optimising topology…' : 'No topology yet'}</h2>
+            <p>{topoError ?? (topoBusy ? 'Solving finite elements and updating the narrow band' : 'Adjust the design domain and run again.')}</p>
+            {topoBusy && <div className="progress-track"><span style={{ width: `${Math.max(4, topoProgress * 100)}%` }} /></div>}
+          </div>
+        ) : (
+          <div className="empty-state">
+            <div className="empty-icon"><FileBox size={28} strokeWidth={1.4} /></div>
+            <h2>Drop a model to begin</h2>
+            <p>STL · OBJ · PLY · 3MF · GLTF/GLB · STEP · IGES · millimetres</p>
+            <div className="empty-actions">
+              <button className="btn btn-dark" onClick={() => inputRef.current?.click()}><Upload size={14} /> Import model</button>
+              <button className="btn btn-glass" onClick={() => void loadDemo()}><Play size={13} /> Load demo</button>
             </div>
-          )}
+            <span className="empty-note">Files stay in this browser.</span>
+          </div>
+        )}
 
-          <div className="workbench">
-            <section
-              className={`stage ${dragging ? 'dragging' : ''}`}
-              onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={onDrop}
-            >
-              {hasStageGeometry ? (
-                <Viewer
-                  key={`${model?.name ?? 'generated'}-${model?.stats.triangles ?? ''}-${isGenerative ? 'gen' : tab}`}
-                  geometry={activeGeometry}
-                  parts={!isGenerative ? visibleParts : undefined}
-                  flowGeometry={!isGenerative ? flowGeometry : null}
-                  overlay={!isGenerative && tab === 'flow' && overlay && !!flowGeometry}
-                  cutaway={!isGenerative && cutaway}
-                  planeY={model?.stats.center.y ?? 0}
-                  dark={false}
-                  compact={isGenerative}
-                  selectionMode={!isGenerative ? selectionMode : undefined}
-                  selectedPartId={selectedPartId}
-                  selection={picked}
-                  onPick={!isGenerative ? (hit) => { setPicked(hit); if (hit) setSelectedPartId(hit.partId) } : undefined}
-                />
-              ) : model && !isGenerative ? (
-                <div className="empty-state">
-                  <div className="empty-icon"><EyeOff size={26} strokeWidth={1.4} /></div>
-                  <h2>All bodies hidden</h2>
-                  <p>Show a component from the project browser to inspect it.</p>
-                  <div className="empty-actions">
-                    <button className="btn btn-dark" onClick={() => { setHiddenIds(new Set()); setIsolatedId(null) }}><Eye size={14} /> Show all bodies</button>
-                  </div>
-                </div>
-              ) : isGenerative ? (
-                <div className="empty-state">
-                  <div className="empty-icon"><Sparkles size={26} strokeWidth={1.4} /></div>
-                  <h2>{topoError ? 'Topology failed' : topoBusy ? 'Optimising topology…' : 'No topology yet'}</h2>
-                  <p>{topoError ?? (topoBusy ? 'Solving finite elements and updating densities' : 'Adjust the design domain and run again.')}</p>
-                  {topoBusy && <div className="progress-track"><span style={{ width: `${Math.max(4, topoProgress * 100)}%` }} /></div>}
-                </div>
+        {hasStageGeometry && (
+          <>
+            <div className="stage-controls">
+              {isGenerative ? (
+                <span className="stage-tag"><Sparkles size={12} /> Anton narrow-band · {topo ? `${fmtInt(topo.bandCount)} band cells` : 'Q4 plane stress'}</span>
               ) : (
-                <div className="empty-state">
-                  <div className="empty-icon"><FileBox size={28} strokeWidth={1.4} /></div>
-                  <h2>Drop a model to begin</h2>
-                  <p>STL · OBJ · PLY · 3MF · GLTF/GLB · STEP · IGES · millimetres</p>
-                  <div className="empty-actions">
-                    <button className="btn btn-dark" onClick={() => inputRef.current?.click()}><Upload size={14} /> Import model</button>
-                    <button className="btn btn-ghost" onClick={() => void loadDemo()}><Play size={13} /> Load demo nozzle</button>
-                  </div>
-                  <span className="empty-note">Files stay in this browser.</span>
-                </div>
-              )}
-
-              {hasStageGeometry && (
                 <>
-                  <div className="stage-controls">
-                    {isGenerative ? (
-                      <span className="stage-tag"><Sparkles size={12} /> SIMP topology · extruded</span>
-                    ) : (
-                      <>
-                        <button className={`stage-toggle ${cutaway ? 'on' : ''}`} onClick={() => setCutaway((v) => !v)}><Scissors size={12} /> Cutaway</button>
-                        {tab === 'flow' && (
-                          <button className={`stage-toggle ${overlay ? 'on' : ''}`} onClick={() => { setOverlay((v) => !v); setCutaway(true) }} disabled={!flowGeometry}><Waves size={12} /> Flow overlay</button>
-                        )}
-                        {tab === 'model' && (
-                          <div className="stage-mode" role="group" aria-label="Selection mode">
-                            {(['body', 'face', 'edge', 'vertex'] as MeshSelectionMode[]).map((mode) => (
-                              <button key={mode} className={selectionMode === mode ? 'on' : ''} onClick={() => { setSelectionMode(mode); setPicked(null) }}>{mode === 'body' ? 'Object' : mode[0].toUpperCase() + mode.slice(1)}</button>
-                            ))}
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                  <div className="stage-corner">
-                    {isGenerative ? (
-                      <span>{topo ? `${topo.gridLabel} elements · ${fmt(topo.volumeFractionActual * 100, 1)}% material · t ${fmt(topo.thicknessMm, 1)} mm` : 'SIMP · Q4 plane stress'}</span>
-                    ) : (
-                      <span>{model ? `${model.components.length} ${model.components.length === 1 ? 'body' : 'bodies'} · ${fmtInt(model.stats.triangles)} tris · ${model.diagnostics.watertight ? 'watertight' : 'mesh defects'}` : `${flowAxis.toUpperCase()} axis · ready`}</span>
-                    )}
-                  </div>
-                  {tab === 'flow' && flow && (
-                    <div className="stage-legend">
-                      <span>Flow speed</span>
-                      <div className="legend-ramp" />
-                      <span>{flow.peakSpeedMmS.toFixed(0)} mm/s</span>
+                  <button className={`stage-toggle ${cutaway ? 'on' : ''}`} onClick={() => setCutaway((v) => !v)}><Scissors size={12} /> Cutaway</button>
+                  {tab === 'flow' && (
+                    <button className={`stage-toggle ${overlay ? 'on' : ''}`} onClick={() => { setOverlay((v) => !v); setCutaway(true) }} disabled={!flowGeometry}><Waves size={12} /> Flow overlay</button>
+                  )}
+                  {tab === 'model' && (
+                    <div className="stage-mode" role="group" aria-label="Selection mode">
+                      {(['body', 'face', 'edge', 'vertex'] as MeshSelectionMode[]).map((mode) => (
+                        <button key={mode} className={selectionMode === mode ? 'on' : ''} onClick={() => { setSelectionMode(mode); setPicked(null) }}>{mode === 'body' ? 'Object' : mode[0].toUpperCase() + mode.slice(1)}</button>
+                      ))}
                     </div>
                   )}
-                  {isGenerative && topoBusy && topo && (
-                    <div className="stage-progress"><span className="spinner" /> Re-optimising topology · {Math.round(topoProgress * 100)}%</div>
-                  )}
-                  {dragging && <div className="drop-shade">Release to import a model</div>}
                 </>
               )}
-            </section>
+            </div>
+            <div className="stage-corner">
+              {isGenerative ? (
+                <span>{topo ? `${topo.gridLabel} elements · ${fmt(topo.volumeFractionActual * 100, 1)}% material · t ${fmt(topo.thicknessMm, 1)} mm` : 'SIMP · Q4 plane stress'}</span>
+              ) : (
+                <span>{model ? `${model.components.length} ${model.components.length === 1 ? 'body' : 'bodies'} · ${fmtInt(model.stats.triangles)} tris · ${model.diagnostics.watertight ? 'watertight' : 'mesh defects'}` : `${flowAxis.toUpperCase()} axis · ready`}</span>
+              )}
+            </div>
+            {tab === 'flow' && flow && (
+              <div className="stage-legend">
+                <span>Flow speed</span>
+                <div className="legend-ramp flow-ramp-main" />
+                <span>{flow.peakSpeedMmS.toFixed(0)} mm/s</span>
+              </div>
+            )}
+            {isGenerative && topo && (
+              <div className="stage-legend">
+                <span>{topoColorMode === 'mono' ? 'Monochrome' : topoColorMode === 'density' ? 'Density' : 'Stress'}</span>
+                {topoColorMode !== 'mono' && <div className="legend-ramp" />}
+                <span>{topoColorMode === 'mono' ? topo.material.short : topoColorMode === 'density' ? '0.4 → 1.0' : `0 → ${fmt(topo.maxStressMPa, 1)} MPa`}</span>
+              </div>
+            )}
+            {isGenerative && topoBusy && topo && (
+              <div className="stage-progress"><span className="spinner" /> Re-optimising topology · {Math.round(topoProgress * 100)}%</div>
+            )}
+            {dragging && <div className="drop-shade">Release to import a model</div>}
+          </>
+        )}
+      </section>
 
-            <aside className="inspector">
+      <aside className="inspector" aria-label="Study controls">
               {tab === 'model' && (
                 <>
+                  <div className="project-strip">
+                    <button className="project-id" onClick={() => inputRef.current?.click()}>
+                      <span className="project-icon"><FileBox size={16} strokeWidth={1.6} /></span>
+                      <span className="project-copy">
+                        <span className="project-name">{model ? model.name : 'No model loaded'}</span>
+                        <span className="project-meta">{model ? `${model.format.toUpperCase()} · ${fmtInt(model.stats.triangles)} tris · ${model.components.length} ${model.components.length === 1 ? 'body' : 'bodies'}` : '10 formats · local only'}</span>
+                      </span>
+                      <Upload size={13} className="project-upload" />
+                    </button>
+                    <span className="privacy-pill"><span className="live-dot" /> local</span>
+                  </div>
+
+                  {model && (
+                    <div className="component-browser">
+                      <div className="component-head">
+                        <span className="eyebrow">Components</span>
+                        {isolatedId && <button className="link-btn" onClick={() => setIsolatedId(null)}>Show all</button>}
+                      </div>
+                      <div className="component-list">
+                        {model.components.map((component) => {
+                          const hidden = hiddenIds.has(component.id) || (!!isolatedId && isolatedId !== component.id)
+                          const active = selectedPartId === component.id
+                          return (
+                            <div key={component.id} className={`component-row ${active ? 'on' : ''} ${hidden ? 'dim' : ''}`}>
+                              <button className="component-main" onClick={() => { setSelectedPartId(component.id); setSelectionMode('body'); setPicked(null) }}>
+                                <span className="component-swatch" style={{ background: active ? 'var(--accent)' : '#9aa9ae' }} />
+                                <span className="component-copy">
+                                  <span className="component-name">{component.name}</span>
+                                  <span className="component-meta">{fmtInt(component.stats.triangles)} tris · {component.diagnostics.watertight ? 'closed' : summarizeDiagnostics(component.diagnostics)}</span>
+                                </span>
+                              </button>
+                              <button className="icon-btn" aria-label={hidden ? 'Show component' : 'Hide component'} title={hidden ? 'Show component' : 'Hide component'} onClick={() => togglePart(component.id)}>
+                                {hidden ? <EyeOff size={13} /> : <Eye size={13} />}
+                              </button>
+                              <button className={`icon-btn ${isolatedId === component.id ? 'active' : ''}`} aria-label="Isolate component" title="Isolate component" onClick={() => toggleIsolate(component.id)}>
+                                <Focus size={13} />
+                              </button>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
                   <div className="inspector-head">
                     <span className="eyebrow">Mesh report</span>
                     <span className="mono-tag">{model ? `${model.format.toUpperCase()} · ${model.components.length} ${model.components.length === 1 ? 'body' : 'bodies'}` : '—'}</span>
@@ -880,7 +864,7 @@ export default function App() {
                     {MATERIALS.map((m) => (
                       <button key={m.id} className={genMaterialId === m.id ? 'on' : ''} onClick={() => setGenMaterialId(m.id)}>
                         <i style={{ background: m.swatch }} />
-                        <span>{m.family === 'polymer' ? 'PA-CF 3D print' : m.short}</span>
+                        <span>{m.short}</span>
                       </button>
                     ))}
                   </div>
@@ -902,7 +886,17 @@ export default function App() {
                     </div>
                   </div>
                   <div className="inline-note">
-                    <Info size={13} /> Left edge fixed · load split across the right edge at mid-height · minimize compliance at {Math.round(genVolume * 100)}% material. 64 SIMP iterations, density filter r = 1.5 elements.
+                    <Info size={13} /> Anton narrow-band SIMP: initial full-domain iterations, then only interface-band cells update. Left edge fixed, right edge loaded at mid-height, {Math.round(genVolume * 100)}% material, density filter r = 1.5, penalty 3.
+                  </div>
+                  <div className="segmented-row color-row">
+                    <span className="field-label">Surface colour</span>
+                    <div className="segmented three" role="group" aria-label="Topology colour map">
+                      {(['density', 'stress', 'mono'] as TopologyColorMode[]).map((mode) => (
+                        <button key={mode} className={topoColorMode === mode ? 'on' : ''} onClick={() => setTopoColorMode(mode)}>
+                          {mode === 'mono' ? 'Mono' : mode[0].toUpperCase() + mode.slice(1)}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
                   {topoError && <div className="inline-note warn"><TriangleAlert size={13} /> {topoError}</div>}
@@ -927,6 +921,7 @@ export default function App() {
                       </div>
                       <div className="property-rows compact">
                         <div><span>Optimal topology</span><b>{topo.gridLabel} Q4 elements</b></div>
+                        <div><span>Anton narrow band</span><b>{topo.narrowBand ? `${fmtInt(topo.bandCount)} moving cells` : 'full domain'}</b></div>
                         <div><span>Active elements</span><b>{fmtInt(topo.activeCount)} of {fmtInt(topo.nelx * topo.nely)}</b></div>
                         <div><span>Extruded volume</span><b>{fmt((topo.activeCount * (topo.lengthMm / topo.nelx) * (topo.heightMm / topo.nely) * topo.thicknessMm), 0)} mm³</b></div>
                         <div><span>Convergence</span><b>{topo.iterations} it · Δρ {topo.convergence.toFixed(3)}</b></div>
@@ -943,13 +938,10 @@ export default function App() {
                       <Sparkles size={14} /> Run topology again
                     </button>
                   </div>
-                  <div className="inspector-foot-note">Actual SIMP topology optimisation: 2D plane-stress Q4 elements, density filter, SIMP penalty 3, optimality-criteria update, then extrusion to depth. Output is a voxel-boundary solid — not smoothed. Stress uses element-centroid von Mises; validate with FEA and physical tests.</div>
+                  <div className="inspector-foot-note">Anton-style narrow-band SIMP adapted from github.com/senthurayyappan/anton to a browser 2D Q4 plane-stress solver (not the Blender/Taichi add-on). Density and element-centroid von Mises stress drive the surface colours; output is a voxel-boundary solid. Validate with full FEA and physical tests.</div>
                 </>
               )}
-            </aside>
-          </div>
-        </main>
-      </div>
+      </aside>
 
       <input ref={inputRef} className="file-input" type="file" accept=".stl,.obj,.ply,.3mf,.gltf,.glb,.step,.stp,.iges,.igs" onChange={onFileChange} />
     </div>

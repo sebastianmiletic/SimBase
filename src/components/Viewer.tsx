@@ -220,12 +220,14 @@ export function Viewer({
 
   return (
     <Canvas
+      className="stage-canvas"
+      flat
       dpr={[1, 2]}
-      gl={{ antialias: true, localClippingEnabled: true, alpha: false }}
-      camera={{ fov: compact ? 32 : 34, near: 0.05, far: 12000, position: [3, 2.2, 4] }}
+      gl={{ antialias: true, localClippingEnabled: true, alpha: true, preserveDrawingBuffer: false }}
+      camera={{ fov: compact ? 27 : 34, near: 0.05, far: 12000, position: [3, 2.2, 4] }}
       onCreated={({ gl }) => {
         gl.localClippingEnabled = true
-        gl.setClearColor(dark ? '#0d141a' : '#edf0ed', 1)
+        gl.setClearColor(dark ? '#0d141a' : '#000000', dark ? 1 : 0)
       }}
     >
       <Suspense fallback={null}>
@@ -234,7 +236,7 @@ export function Viewer({
         <directionalLight position={[2, -3, 4]} intensity={0.45} color="#ffe3c2" />
         <ambientLight intensity={0.35} />
         {displayParts.length > 0 && (
-          <Bounds fit clip observe margin={compact ? 1.1 : 1.16}>
+          <Bounds fit clip observe margin={compact ? 1.36 : 1.18}>
             <Center>
               {showFlowOverlay && flowGeometry ? (
                 <mesh geometry={flowGeometry}>
@@ -243,12 +245,15 @@ export function Viewer({
               ) : (
                 displayParts.map((part) => {
                   const isSelected = selectedPartId === part.id && (selectionMode === 'body' || !selection)
+                  const vertexColors = !!part.geometry.getAttribute('color')
                   return (
                     <mesh key={part.id} geometry={part.geometry} onPointerDown={(event) => handlePick(part, part.name ?? part.id, event)}>
                       <meshStandardMaterial
-                        color={isSelected ? '#d5a06d' : '#8d9ba2'}
-                        metalness={isSelected ? 0.22 : 0.32}
-                        roughness={isSelected ? 0.4 : 0.46}
+                        key={vertexColors ? 'colored' : isSelected ? 'selected' : 'plain'}
+                        vertexColors={vertexColors}
+                        color={vertexColors ? '#ffffff' : isSelected ? '#d5a06d' : '#8d9ba2'}
+                        metalness={vertexColors ? 0.16 : isSelected ? 0.22 : 0.32}
+                        roughness={vertexColors ? 0.44 : isSelected ? 0.4 : 0.46}
                         side={THREE.DoubleSide}
                         clippingPlanes={clippingPlanes}
                         clipShadows={false}

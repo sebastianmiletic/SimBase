@@ -1,12 +1,12 @@
 # SimBase
 
-A local-first engineering workbench for **geometry preparation, axisymmetric laminar flow, butane-vapour properties, pressure-vessel screening and SIMP topology optimisation**. Import STL, OBJ, PLY, 3MF, GLTF/GLB, STEP or IGES; inspect bodies and mesh health; select mesh objects, faces, edges and vertices; solve a reduced-order flow field; and generate a topology-optimised solid.
+A local-first engineering workbench for **geometry preparation, axisymmetric laminar flow, butane-vapour properties, pressure-vessel screening and Anton-style generative design**. Import STL, OBJ, PLY, 3MF, GLTF/GLB, STEP or IGES; inspect bodies and mesh health; select mesh objects, faces, edges and vertices; solve a reduced-order flow field; and generate a coloured topology-optimised solid.
 
-> **Stage 1 status:** geometry engine + professional workbench UI are implemented. General 3D CFD (OpenFOAM/SU2), CalculiX FEA and Gmsh meshing are not yet installed/working on this machine — see [docs/AUDIT.md](docs/AUDIT.md) and [docs/ROADMAP.md](docs/ROADMAP.md). No unavailable solver is represented with synthetic data.
+> **Stage 1 status:** geometry engine + transparent top-bar workbench UI + Anton-style coloured generative design are implemented. General 3D CFD (OpenFOAM/SU2), CalculiX FEA and Gmsh meshing are not yet installed/working on this machine — see [docs/AUDIT.md](docs/AUDIT.md) and [docs/ROADMAP.md](docs/ROADMAP.md). No unavailable solver is represented with synthetic data.
 
 **Live demo:** https://sebastianmiletic.github.io/SimBase/
 
-![SimBase flow bench](docs/screenshots/03-flow.png)
+![SimBase generative design](docs/screenshots/05-generative.png)
 
 ## What works
 
@@ -22,13 +22,14 @@ A local-first engineering workbench for **geometry preparation, axisymmetric lam
   - thin-wall pressure-vessel screen using butane saturation pressure (gauge) → hoop, axial and von Mises stress, effective-yield safety factor;
   - tensile-coupon check from force / cross-section;
   - electrostatic/process note per material and imported-model mass.
-- **Actual generative design — SIMP topology optimisation.** A 2D plane-stress Q4 cantilever design domain (left edge fixed, tip load split at the right edge) is optimised with density filtering, SIMP penalisation, optimality-criteria updates and 64 iterations. The density field is thresholded, cleaned to its connected load-bearing structure and extruded to depth as a voxel-boundary STL. Reports mass, stiffness, tip deflection, element-centroid peak stress and an effective-yield safety factor. The safety target is checked after optimisation; the active optimisation constraint is the material budget.
+- **Generative design — Anton-style narrow-band SIMP.** A 2D plane-stress Q4 cantilever domain is optimised with density filtering, SIMP penalisation, optimality-criteria updates and, after the initial iterations, a moving narrow band around the solid/void interface (adapted from [Anton](https://github.com/senthurayyappan/anton) — see [docs/ANTON.md](docs/ANTON.md)). Thresholded topology is extruded to depth as a voxel-boundary STL. The 3D model is coloured by real **density** or **element-centroid von Mises stress** (blue → teal → amber → orange); Mono is available too. Reports mass, stiffness, tip deflection, peak stress, safety factor and narrow-band cell count.
+- **Clean top-bar UI.** Transparent frosted-glass top navigation, full-viewport 3D stage, floating translucent inspector, component browser, colour legend and responsive mobile layout — no sidebar.
 
 ## Screens
 
-| Geometry | Strength | Generative |
+| Geometry | Generative — density | Generative — stress |
 | --- | --- | --- |
-| ![Geometry](docs/screenshots/02-model.png) | ![Strength](docs/screenshots/04-strength.png) | ![Generative](docs/screenshots/05-generative.png) |
+| ![Geometry](docs/screenshots/02-model.png) | ![Generative density](docs/screenshots/05-generative.png) | ![Generative stress](docs/screenshots/08-generative-stress.png) |
 
 ## Run locally
 
@@ -50,7 +51,7 @@ simbase            # rebuilds, stops a previous SimBase preview, starts localhos
 
 `simbase` serves only on `127.0.0.1` / `localhost`, picks the next free port if 4173 is busy, and opens the app in your default browser. Set `SIMBASE_PORT=4180` to choose a port or `SIMBASE_NO_OPEN=1` to skip opening the browser. Stop it with `Ctrl+C`.
 
-Sample model: `public/samples/demo-nozzle.stl` — an axisymmetric stepped nozzle with a 1.2 → 2.5 → 1.6 mm radius bore and a 48 mm length. Use **Load demo nozzle** in the app.
+Sample model: `public/samples/demo-nozzle.stl` — an axisymmetric stepped nozzle with a 1.2 → 2.5 → 1.6 mm radius bore and a 48 mm length. Use **Load demo** in the app.
 
 ## Regression tests
 
@@ -70,7 +71,7 @@ This is a **concept-screening workbench**, not a certified CFD or FEA package.
 - Flow uses reduced-order axisymmetric Darcy flow; radial flow, inertia, turbulence, compressibility, multiphase flashing, free surfaces and combustion are not solved. The local permeability is calibrated to Poiseuille profiles and is most trustworthy for slender through-bores.
 - Roper flame height is an empirical free-jet estimate; it does not model a screen, co-flow shroud, confinement or soot. The well-known tension between needle-scale orifices and a tall laminar flame is shown directly in the orifice table.
 - Pressure-vessel stress is thin-wall membrane theory; it ignores openings, threads, layer lines, creep, buckling and stress concentrations. Printed PA-CF uses a 0.55 effective-strength knockdown; verify with coupons in the real print orientation.
-- Generative design is a 2.5D SIMP topology optimisation (Q4 plane-stress elements, density filter r = 1.5, SIMP p = 3, OC update). It extrudes a thresholded voxel field, not a smooth boundary-representation topology. Stress is an element-centroid screen, not full 3D FEA; the active optimisation constraint is the material budget and the safety factor is a post-check. Validate the exported STL with the real load case and physical test.
+- Generative design is a browser-native 2D Anton-style narrow-band SIMP adaptation (Q4 plane stress, density filter r = 1.5, SIMP p = 3, OC update, narrow interface band). It is not the Blender/Taichi Anton add-on and does not yet use implicit/metaball surfaces; it extrudes a thresholded voxel field. Density/stress colours are computed from the real fields. Stress is an element-centroid screen, not full 3D FEA; the material budget is the active optimisation constraint and the safety factor is a post-check. Validate the exported STL with the real load case and physical test.
 - Material values are typical screening values, not design allowables. Static guidance is qualitative; validate surface resistance/continuity and ground paths.
 
 ## Roadmap
@@ -95,6 +96,7 @@ src/lib/topology.ts         SIMP topology optimisation, voxel extrusion, STL exp
 src/lib/selftest.ts         headless numerical smoke test
 src/lib/topology_selftest.ts SIMP topology + STL smoke test
 scripts/lightsaber_regression.ts  optional local STL regression
+docs/ANTON.md              Anton reference, browser adaptation and limits
 public/samples/             demo nozzle STL
 ```
 
