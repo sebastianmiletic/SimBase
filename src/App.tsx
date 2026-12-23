@@ -1,0 +1,763 @@
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react'
+import {
+  Box,
+  Check,
+  ChevronRight,
+  Download,
+  Droplets,
+  FileBox,
+  FlaskConical,
+  Gauge,
+  Info,
+  Layers,
+  Play,
+  Ruler,
+  Scale,
+  Scissors,
+  ShieldCheck,
+  Sparkles,
+  TriangleAlert,
+  Upload,
+  Waves,
+  Wind,
+} from 'lucide-react'
+import { Viewer } from './components/Viewer'
+import { FlowField } from './components/FlowField'
+import { loadSampleModel, parseModelBuffer, meshMassGrams, type LoadedModel } from './lib/mesh'
+import {
+  butaneProps,
+  burnTimeMinForMass,
+  liquidVolumeMl,
+  massFlowGMin,
+  orificeTable,
+  poiseuillePressurePa,
+  reynoldsPipe,
+  roperFlameHeightMm,
+  thinWallVessel,
+  velocityPipeMmS,
+} from './lib/butane'
+import { effectiveUltimate, effectiveYield, MATERIALS, MATERIAL_BY_ID } from './lib/materials'
+import { buildFlowColoredGeometry, runAxisymmetricFlow, type FlowAxis, type FlowResult } from './lib/flow'
+import {
+  buildBracketGeometry,
+  downloadText,
+  generateBracketCandidates,
+  geometryToAsciiStl,
+  type BracketCandidate,
+} from './lib/generative'
+
+type Tab = 'model' | 'flow' | 'strength' | 'generative'
+type GridKey = 'draft' | 'balanced' | 'fine'
+
+const GRIDS: Record<GridKey, { nr: number; nz: number; label: string }> = {
+  draft: { nr: 36, nz: 84, label: 'Draft' },
+  balanced: { nr: 44, nz: 104, label: 'Balanced' },
+  fine: { nr: 56, nz: 132, label: 'Fine' },
+}
+
+const SECTIONS: Array<{ id: Tab; no: string; label: string; icon: typeof Box }> = [
+  { id: 'model', no: '01', label: 'Geometry', icon: Box },
+  { id: 'flow', no: '02', label: 'Laminar flow', icon: Waves },
+  { id: 'strength', no: '03', label: 'Strength', icon: ShieldCheck },
+  { id: 'generative', no: '04', label: 'Generative', icon: Sparkles },
+]
+
+const PAGE_META: Record<Tab, { kicker: string; title: string; description: string }> = {
+  model: {
+    kicker: '01 / GEOMETRY',
+    title: 'Model in. Understand its envelope.',
+    description: 'Import an STL or OBJ. SimBase extracts mesh bounds, volume, mass by material and prepares the axisymmetric slice used by the flow bench.',
+  },
+  flow: {
+    kicker: '02 / LAMINAR FLOW',
+    title: 'Flow through the bore.',
+    description: 'Incompressible Darcy flow on the extracted axisymmetric channel, with local Hagen–Poiseuille permeability and a butane-vapour property model.',
+  },
+  strength: {
+    kicker: '03 / STRENGTH',
+    title: 'Containment before confidence.',
+    description: 'Screen pressure-vessel stress, effective material strength and a tensile coupon against your selected printed or metal variant.',
+  },
+  generative: {
+    kicker: '04 / GENERATIVE',
+    title: 'Ribs where stiffness needs them.',
+    description: 'Explore rib count, thickness and height against a target safety factor. Rank feasible candidates by mass and export the geometry as STL.',
+  },
+}
+
+const fmt = (value: number, digits = 2) => {
+  if (!Number.isFinite(value)) return '—'
+  if (value !== 0 && (Math.abs(value) < 0.001 || Math.abs(value) >= 100000)) return value.toExponential(digits)
+  return value.toLocaleString('en-US', { maximumFractionDigits: digits, minimumFractionDigits: 0 })
+}
+
+const fmtInt = (value: number) => Math.round(value).toLocaleString('en-US')
+
+function Metric({ label, value, hint, tone }: { label: string; value: string; hint?: string; tone?: 'good' | 'bad' }) {
+  return (
+    <div className="metric">
+      <span className="metric-label">{label}</span>
+      <span className={`metric-value ${tone ?? ''}`}>{value}</span>
+      {hint && <span className="metric-hint">{hint}</span>}
+    </div>
+  )
+}
+
+function NumberInput({
+  label,
+  value,
+  onChange,
+  unit,
+  min,
+  max,
+  step = 1,
+}: {
+  label: string
+  value: number
+  onChange: (value: number) => void
+  unit?: string
+  min?: number
+  max?: number
+  step?: number
+}) {
+  return (
+    <label className="field">
+      <span className="field-label">{label}</span>
+      <span className="input-wrap">
+        <input
+          type="number"
+          value={Number.isFinite(value) ? value : ''}
+          min={min}
+          max={max}
+          step={step}
+          onChange={(e) => onChange(Number(e.target.value))}
+        />
+        {unit && <span className="input-unit">{unit}</span>}
+      </span>
+    </label>
+  )
+}
+
+export default function App() {
+  const [tab, setTab] = useState<Tab>('model')
+  const [model, setModel] = useState<LoadedModel | null>(null)
+  const [importBusy, setImportBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  const [qLpm, setQLpm] = useState(0.1)
+  const [flowTemp, setFlowTemp] = useState(20)
+  const [flowAxis, setFlowAxis] = useState<FlowAxis>('z')
+  const [gridKey, setGridKey] = useState<GridKey>('balanced')
+  const [flow, setFlow] = useState<FlowResult | null>(null)
+  const [flowBusy, setFlowBusy] = useState(false)
+  const [flowError, setFlowError] = useState<string | null>(null)
+  const [overlay, setOverlay] = useState(true)
+  const [cutaway, setCutaway] = useState(false)
+
+  const [materialId, setMaterialId] = useState('pa-cf-printed')
+  const [vesselTemp, setVesselTemp] = useState(20)
+  const [vesselD, setVesselD] = useState(30)
+  const [vesselWall, setVesselWall] = useState(0.8)
+  const [couponForce, setCouponForce] = useState(800)
+  const [couponArea, setCouponArea] = useState(30)
+
+  const [genMaterialId, setGenMaterialId] = useState('pa-cf-printed')
+  const [genLoad, setGenLoad] = useState(150)
+  const [genLength, setGenLength] = useState(80)
+  const [genWidth, setGenWidth] = useState(35)
+  const [genTargetSF, setGenTargetSF] = useState(2)
+  const [candidates, setCandidates] = useState<BracketCandidate[]>([])
+  const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null)
+
+  const material = MATERIAL_BY_ID[materialId]
+  const genMaterial = MATERIAL_BY_ID[genMaterialId]
+
+  const openFile = async (file: File) => {
+    setImportBusy(true)
+    setError(null)
+    try {
+      if (!/\.(stl|obj)$/i.test(file.name)) throw new Error('Use an STL or OBJ file.')
+      const buffer = await file.arrayBuffer()
+      const loaded = await parseModelBuffer(buffer, file.name)
+      setModel(loaded)
+      setFlow(null)
+      setFlowError(null)
+      setTab('model')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'The model could not be read.')
+    } finally {
+      setImportBusy(false)
+      if (inputRef.current) inputRef.current.value = ''
+    }
+  }
+
+  const onFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (file) void openFile(file)
+  }
+
+  const onDrop = (event: DragEvent<HTMLElement>) => {
+    event.preventDefault()
+    setDragging(false)
+    const file = event.dataTransfer.files?.[0]
+    if (file) void openFile(file)
+  }
+
+  const loadDemo = async () => {
+    setImportBusy(true)
+    setError(null)
+    try {
+      const loaded = await loadSampleModel('./samples/demo-nozzle.stl', 'demo-nozzle.stl')
+      setModel(loaded)
+      setFlow(null)
+      setFlowError(null)
+      setTab('model')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load the sample.')
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!model) {
+      setFlow(null)
+      setFlowError(null)
+      setFlowBusy(false)
+      return
+    }
+    let cancelled = false
+    setFlowBusy(true)
+    setFlowError(null)
+    const timer = window.setTimeout(() => {
+      try {
+        const result = runAxisymmetricFlow(model.geometry, model.stats, {
+          qLpm,
+          temperatureC: flowTemp,
+          axis: flowAxis,
+          nr: GRIDS[gridKey].nr,
+          nz: GRIDS[gridKey].nz,
+        })
+        if (!cancelled) {
+          setFlow(result)
+          setFlowError(null)
+        }
+      } catch (e) {
+        if (!cancelled) {
+          setFlow(null)
+          setFlowError(e instanceof Error ? e.message : 'Flow solve failed.')
+        }
+      } finally {
+        if (!cancelled) setFlowBusy(false)
+      }
+    }, 25)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [model, qLpm, flowTemp, flowAxis, gridKey])
+
+  useEffect(() => {
+    const next = generateBracketCandidates(
+      {
+        loadN: genLoad,
+        lengthMm: genLength,
+        widthMm: genWidth,
+        targetSF: genTargetSF,
+        material: genMaterial,
+      },
+      6,
+    )
+    setCandidates(next)
+    setSelectedCandidateId((previous) => (next.some((c) => c.id === previous) ? previous : next[0]?.id ?? null))
+  }, [genLoad, genLength, genWidth, genTargetSF, genMaterial])
+
+  const selectedCandidate = candidates.find((c) => c.id === selectedCandidateId) ?? candidates[0] ?? null
+  const generatedGeometry = useMemo(() => {
+    if (!selectedCandidate) return null
+    return buildBracketGeometry(selectedCandidate, genLength, genWidth)
+  }, [selectedCandidate, genLength, genWidth])
+
+  const flowGeometry = useMemo(() => {
+    if (!model || !flow) return null
+    return buildFlowColoredGeometry(model.geometry, flow)
+  }, [model, flow])
+
+  const activeGeometry = tab === 'generative' ? generatedGeometry : model?.geometry ?? null
+  const isGenerative = tab === 'generative'
+  const page = PAGE_META[tab]
+  const butane = butaneProps(flowTemp)
+  const liquidVolume = liquidVolumeMl(30, flowTemp)
+  const bottleMassFlow = massFlowGMin(qLpm, butane.rhoVaporAtm)
+  const bottleTime = burnTimeMinForMass(30, qLpm, butane.rhoVaporAtm)
+  const flameHeight = roperFlameHeightMm(qLpm, flowTemp)
+  const orificeRows = orificeTable(qLpm, 30, flowTemp)
+  const modelMassG = model ? meshMassGrams(model.stats.volumeMm3, material.densityGCm3) : 0
+  const pv = butaneProps(vesselTemp)
+  const gaugePressure = Math.max(0, pv.vaporPressurePa - 101325)
+  const vessel = thinWallVessel(gaugePressure, vesselD, vesselWall)
+  const vesselSF = effectiveYield(material) / Math.max(vessel.vonMisesMPa, 1e-9)
+  const couponStress = couponForce / Math.max(couponArea, 1e-6)
+  const couponSF = effectiveYield(material) / Math.max(couponStress, 1e-9)
+  const pipeDiameter = model && flow ? 2 * Math.sqrt(flow.inletAreaMm2 / Math.PI) : 0
+  const pipeLength = model?.stats.size[flowAxis === 'x' ? 'x' : flowAxis === 'y' ? 'y' : 'z'] ?? 0
+
+  const selectMaterial = (id: string) => setMaterialId(id)
+
+  return (
+    <div className="app">
+      <aside className="sidebar">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 28 28" fill="none">
+              <path d="M4 7.5c4.5-3.2 15.5-3.2 20 0" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              <path d="M4 14c4.5-3.2 15.5-3.2 20 0" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              <path d="M4 20.5c4.5-3.2 15.5-3.2 20 0" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              <circle cx="20.5" cy="14" r="2.2" fill="var(--accent)" />
+            </svg>
+          </span>
+          <div>
+            <div className="brand-name">SimBase</div>
+            <div className="brand-sub">engineering workbench</div>
+          </div>
+        </div>
+
+        <div className="nav-label">Workbench</div>
+        <nav className="nav">
+          {SECTIONS.map((section) => {
+            const Icon = section.icon
+            const active = tab === section.id
+            return (
+              <button key={section.id} className={`nav-item ${active ? 'active' : ''}`} onClick={() => { setTab(section.id); if (section.id === 'flow') setCutaway(true) }}>
+                <span className="nav-no">{section.no}</span>
+                <Icon size={15} strokeWidth={1.7} />
+                <span>{section.label}</span>
+                {active && <ChevronRight size={14} className="nav-chevron" />}
+              </button>
+            )
+          })}
+        </nav>
+
+        <div className="nav-label">Project</div>
+        <button className="project-card" onClick={() => inputRef.current?.click()}>
+          <span className="project-icon"><FileBox size={17} strokeWidth={1.6} /></span>
+          <span className="project-copy">
+            <span className="project-name">{model ? model.name : 'No model loaded'}</span>
+            <span className="project-meta">{model ? `${model.format.toUpperCase()} · ${fmtInt(model.stats.triangles)} tris` : 'STL / OBJ · local only'}</span>
+          </span>
+          <Upload size={13} className="project-upload" />
+        </button>
+
+        <div className="sidebar-foot">
+          <div className="session-line"><span className="live-dot" /> Local session · nothing uploaded</div>
+          <div className="version-line">SimBase 0.1 · browser workbench</div>
+        </div>
+      </aside>
+
+      <div className="workspace">
+        <header className="topbar">
+          <div className="crumbs">
+            <span>Workspace</span>
+            <span className="crumb-sep">/</span>
+            <span className="crumb-active">{SECTIONS.find((s) => s.id === tab)?.label}</span>
+            {model && <span className="file-chip">{model.name}</span>}
+          </div>
+          <div className="top-actions">
+            <button className="btn btn-ghost" onClick={() => void loadDemo()} disabled={importBusy}>
+              <Play size={13} /> Load demo nozzle
+            </button>
+            <button className="btn btn-dark" onClick={() => inputRef.current?.click()} disabled={importBusy}>
+              <Upload size={13} /> {importBusy ? 'Reading…' : 'Import model'}
+            </button>
+          </div>
+        </header>
+
+        <main className="page">
+          <div className="page-head">
+            <div>
+              <div className="kicker">{page.kicker}</div>
+              <h1>{page.title}</h1>
+              <p>{page.description}</p>
+            </div>
+            <div className="engine-status">
+              <span className={`status-dot ${flowBusy ? 'busy' : flow ? 'ok' : ''}`} />
+              <span>{flowBusy ? 'Solving flow…' : flow ? `Flow solved · ${flow.iterations} CG it` : model ? 'Flow pending' : 'Waiting for a model'}</span>
+            </div>
+          </div>
+
+          {error && (
+            <div className="alert" role="alert">
+              <TriangleAlert size={15} /> <span>{error}</span>
+            </div>
+          )}
+
+          <div className="workbench">
+            <section
+              className={`stage ${dragging ? 'dragging' : ''}`}
+              onDragOver={(e) => { e.preventDefault(); setDragging(true) }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={onDrop}
+            >
+              {activeGeometry ? (
+                <Viewer
+                  key={`${model?.name ?? 'generated'}-${isGenerative ? 'gen' : tab}`}
+                  geometry={activeGeometry}
+                  flowGeometry={!isGenerative ? flowGeometry : null}
+                  overlay={!isGenerative && tab === 'flow' && overlay && !!flowGeometry}
+                  cutaway={!isGenerative && cutaway}
+                  planeY={model?.stats.center.y ?? 0}
+                  dark={false}
+                  compact={isGenerative}
+                />
+              ) : (
+                <div className="empty-state">
+                  <div className="empty-icon"><FileBox size={28} strokeWidth={1.4} /></div>
+                  <h2>Drop a model to begin</h2>
+                  <p>STL or OBJ · single solid · millimetres</p>
+                  <div className="empty-actions">
+                    <button className="btn btn-dark" onClick={() => inputRef.current?.click()}><Upload size={14} /> Import model</button>
+                    <button className="btn btn-ghost" onClick={() => void loadDemo()}><Play size={13} /> Load demo nozzle</button>
+                  </div>
+                  <span className="empty-note">Files stay in this browser.</span>
+                </div>
+              )}
+
+              {activeGeometry && (
+                <>
+                  <div className="stage-controls">
+                    {isGenerative ? (
+                      <span className="stage-tag"><Sparkles size={12} /> Generated candidate</span>
+                    ) : (
+                      <>
+                        <button className={`stage-toggle ${cutaway ? 'on' : ''}`} onClick={() => setCutaway((v) => !v)}><Scissors size={12} /> Cutaway</button>
+                        {tab === 'flow' && (
+                          <button className={`stage-toggle ${overlay ? 'on' : ''}`} onClick={() => { setOverlay((v) => !v); setCutaway(true) }} disabled={!flowGeometry}><Waves size={12} /> Flow overlay</button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                  <div className="stage-corner">
+                    {isGenerative && selectedCandidate ? (
+                      <span>{selectedCandidate.ribs} ribs · {selectedCandidate.ribThicknessMm.toFixed(1)} mm · {selectedCandidate.ribHeightMm.toFixed(0)} mm</span>
+                    ) : (
+                      <span>{flowAxis.toUpperCase()} axis · {flow ? `${flow.nr} × ${flow.nz} grid` : 'ready'}</span>
+                    )}
+                  </div>
+                  {tab === 'flow' && flow && (
+                    <div className="stage-legend">
+                      <span>Flow speed</span>
+                      <div className="legend-ramp" />
+                      <span>{flow.peakSpeedMmS.toFixed(0)} mm/s</span>
+                    </div>
+                  )}
+                  {dragging && <div className="drop-shade">Release to load STL / OBJ</div>}
+                </>
+              )}
+            </section>
+
+            <aside className="inspector">
+              {tab === 'model' && (
+                <>
+                  <div className="inspector-head">
+                    <span className="eyebrow">Mesh report</span>
+                    <span className="mono-tag">{model ? model.format.toUpperCase() : '—'}</span>
+                  </div>
+                  {model ? (
+                    <>
+                      <div className="metric-grid">
+                        <Metric label="Volume" value={fmt(model.stats.volumeMm3, 0)} hint="mm³ · closed-mesh estimate" />
+                        <Metric label="Surface area" value={fmt(model.stats.areaMm2, 0)} hint="mm²" />
+                        <Metric label="Triangles" value={fmtInt(model.stats.triangles)} hint={`${fmtInt(model.stats.vertices)} vertices`} />
+                        <Metric label="Envelope" value={`${fmt(model.stats.size.x, 1)} × ${fmt(model.stats.size.y, 1)} × ${fmt(model.stats.size.z, 1)}`} hint="mm · X × Y × Z" />
+                      </div>
+
+                      <div className="section-block">
+                        <div className="block-head"><span>Material mass</span><span className="block-hint">from mesh volume</span></div>
+                        <div className="mass-list">
+                          {MATERIALS.slice(0, 3).map((m) => (
+                            <div className="mass-row" key={m.id}>
+                              <span className="mass-name"><i style={{ background: m.swatch }} />{m.short}</span>
+                              <span className="mass-val">{fmt(meshMassGrams(model.stats.volumeMm3, m.densityGCm3), 1)} g</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="section-block">
+                        <div className="block-head"><span>Axisymmetric slice</span><span className="block-hint">for flow</span></div>
+                        {flowError ? (
+                          <div className="inline-note warn"><TriangleAlert size={13} /> {flowError}</div>
+                        ) : flowBusy ? (
+                          <div className="inline-note"><span className="spinner" /> Extracting bore and solving pressure…</div>
+                        ) : flow ? (
+                          <>
+                            <div className="inline-note good"><Check size={13} /> Through-channel detected · {fmt(flow.inletAreaMm2, 1)} mm² inlet / {fmt(flow.outletAreaMm2, 1)} mm² outlet</div>
+                            <button className="btn btn-wide" onClick={() => { setTab('flow'); setCutaway(true) }}><Waves size={14} /> Open laminar flow bench <ChevronRight size={14} /></button>
+                          </>
+                        ) : (
+                          <div className="inline-note">Import a model to test flow.</div>
+                        )}
+                      </div>
+                      <div className="inspector-foot-note">Volume is computed from the triangle mesh; it assumes a closed STL/OBJ. Use the flow bench for the internal bore and strength for pressure containment.</div>
+                    </>
+                  ) : (
+                    <div className="side-empty">
+                      <div className="side-empty-icon"><Layers size={20} strokeWidth={1.5} /></div>
+                      <h3>No geometry yet</h3>
+                      <p>Load a single-solid STL with a through-bore to test the default flow path. SimBase assumes millimetres and Z as the flow axis for the demo.</p>
+                      <button className="btn btn-wide" onClick={() => inputRef.current?.click()}><Upload size={14} /> Import STL / OBJ</button>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {tab === 'flow' && (
+                <>
+                  <div className="inspector-head">
+                    <span className="eyebrow">Flow bench</span>
+                    <span className="mono-tag">Darcy + HP</span>
+                  </div>
+                  <div className="control-grid two">
+                    <NumberInput label="Butane flow" value={qLpm} onChange={setQLpm} unit="L/min" min={0.005} max={2} step={0.01} />
+                    <NumberInput label="Temperature" value={flowTemp} onChange={setFlowTemp} unit="°C" min={0} max={60} step={1} />
+                  </div>
+                  <div className="segmented-row">
+                    <span className="field-label">Grid</span>
+                    <div className="segmented">
+                      {(Object.keys(GRIDS) as GridKey[]).map((key) => (
+                        <button key={key} className={gridKey === key ? 'on' : ''} onClick={() => setGridKey(key)}>{GRIDS[key].label}</button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="segmented-row">
+                    <span className="field-label">Flow axis</span>
+                    <div className="segmented three">
+                      {(['x', 'y', 'z'] as FlowAxis[]).map((a) => (
+                        <button key={a} className={flowAxis === a ? 'on' : ''} onClick={() => setFlowAxis(a)}>{a.toUpperCase()}</button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {flowError && !flow && (
+                    <div className="inline-note warn"><TriangleAlert size={13} /> {flowError}</div>
+                  )}
+                  {flow && (
+                    <>
+                      <div className="metric-grid flow-metrics">
+                        <Metric label="Pressure drop" value={`${fmt(flow.dpPa, 3)} Pa`} hint="at the set flow" />
+                        <Metric label="Peak speed" value={`${fmt(flow.peakSpeedMmS, 0)} mm/s`} hint="pore-free channel max" />
+                        <Metric label="Min area Re" value={fmt(flow.minAreaRe, 0)} hint={`Dh ${fmt(flow.minAreaDhMm, 2)} mm`} tone={flow.minAreaRe > 2300 ? 'bad' : 'good'} />
+                        <Metric label="Min flow area" value={`${fmt(flow.minAreaMm2, 2)} mm²`} hint={`${flow.iterations} CG it${flowBusy ? ' · updating' : ''}`} />
+                      </div>
+                      <div className="section-block tight">
+                        <div className="block-head"><span>Velocity field</span><span className="block-hint">radial scale expanded</span></div>
+                        <FlowField flow={flow} height={190} />
+                      </div>
+                      <div className="section-block">
+                        <div className="block-head"><span>Butane vapour · {flowTemp} °C</span><span className="block-hint">{butane.vaporPressureBar.toFixed(2)} bar abs</span></div>
+                        <div className="property-rows">
+                          <div><span>Density (1 atm)</span><b>{butane.rhoVaporAtm.toFixed(2)} kg/m³</b></div>
+                          <div><span>Vapour pressure</span><b>{butane.vaporPressureBar.toFixed(2)} bar abs</b></div>
+                          <div><span>Dynamic viscosity</span><b>{butane.muVapor.toExponential(2)} Pa·s</b></div>
+                          <div><span>Kinematic viscosity</span><b>{butane.nuVaporAtm.toExponential(2)} m²/s</b></div>
+                          <div><span>Specific heat</span><b>{(butane.cpVapor / 1000).toFixed(2)} kJ/kg·K</b></div>
+                          <div><span>Latent heat</span><b>{fmt(butane.latentKJkg, 0)} kJ/kg</b></div>
+                        </div>
+                      </div>
+                      <div className="section-block">
+                        <div className="block-head"><span>Pipe check · inlet equivalent</span><span className="block-hint">HP</span></div>
+                        <div className="property-rows">
+                          <div><span>Bore / length</span><b>Ø {fmt(pipeDiameter, 2)} × {fmt(pipeLength, 1)} mm</b></div>
+                          <div><span>Velocity</span><b>{fmt(velocityPipeMmS(qLpm, pipeDiameter), 0)} mm/s</b></div>
+                          <div><span>Re (inlet)</span><b>{fmt(reynoldsPipe(qLpm, pipeDiameter, butane.rhoVaporAtm, butane.muVapor), 0)}</b></div>
+                          <div><span>Hagen–Poiseuille ΔP</span><b>{fmt(poiseuillePressurePa(qLpm, pipeDiameter, pipeLength, butane.muVapor), 3)} Pa</b></div>
+                        </div>
+                      </div>
+                      <div className="section-block">
+                        <div className="block-head"><span>Orifice / flame screen</span><span className="block-hint">30 g · {flowTemp} °C</span></div>
+                        <div className="mini-callout">
+                          <span>Roper flame <b>{fmt(flameHeight, 0)} mm</b></span>
+                          <span>Burn time <b>{fmt(bottleTime, 1)} min</b></span>
+                          <span>Mass flow <b>{fmt(bottleMassFlow, 3)} g/min</b></span>
+                        </div>
+                        <div className="table-wrap">
+                          <table className="mini-table">
+                            <thead><tr><th>Ø</th><th>Re</th><th>Flame</th><th>Regime</th></tr></thead>
+                            <tbody>
+                              {orificeRows.map((r) => (
+                                <tr key={r.diameterMm}>
+                                  <td>{r.diameterMm} mm</td>
+                                  <td>{fmt(r.reynolds, 0)}</td>
+                                  <td>{fmt(r.flameHeightMm, 0)} mm</td>
+                                  <td className={r.laminar ? 'ok-text' : 'bad-text'}>{r.laminar ? 'laminar' : 'transition'}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                      <div className="inspector-foot-note">Reduced-order axisymmetric model: local permeability follows Hagen–Poiseuille, but radial flow, inertia, turbulence and heat transfer are not resolved. Use the bench to compare geometry, then test.</div>
+                    </>
+                  )}
+                  {!model && !flowError && (
+                    <div className="side-empty"><h3>No model loaded</h3><p>Import an axisymmetric body or load the demo nozzle to run the flow bench.</p><button className="btn btn-wide" onClick={() => void loadDemo()}><Play size={13} /> Load demo nozzle</button></div>
+                  )}
+                </>
+              )}
+
+              {tab === 'strength' && (
+                <>
+                  <div className="inspector-head">
+                    <span className="eyebrow">Material variant</span>
+                    <span className="mono-tag">{material.family === 'polymer' ? 'printed' : 'metal'}</span>
+                  </div>
+                  <div className="material-tabs">
+                    {MATERIALS.map((m) => (
+                      <button key={m.id} className={materialId === m.id ? 'on' : ''} onClick={() => selectMaterial(m.id)}>
+                        <i style={{ background: m.swatch }} />
+                        <span>{m.short}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="property-rows compact">
+                    <div><span>{material.name}</span><b>{material.process}</b></div>
+                    <div><span>Effective yield</span><b>{fmt(effectiveYield(material), 1)} MPa</b></div>
+                    <div><span>Effective ultimate</span><b>{fmt(effectiveUltimate(material), 1)} MPa</b></div>
+                    <div><span>Modulus · density</span><b>{material.E_GPa} GPa · {material.densityGCm3} g/cm³</b></div>
+                    <div><span>Static / charge</span><b>{material.electrostatic}</b></div>
+                  </div>
+                  <div className="inspector-foot-note">{material.note}</div>
+
+                  <div className="section-block">
+                    <div className="block-head"><span>Pressure vessel screen</span><span className="block-hint">thin-wall · butane Psat</span></div>
+                    <div className="control-grid three">
+                      <NumberInput label="Temp" value={vesselTemp} onChange={setVesselTemp} unit="°C" min={0} max={60} />
+                      <NumberInput label="Outer Ø" value={vesselD} onChange={setVesselD} unit="mm" min={5} max={120} />
+                      <NumberInput label="Wall" value={vesselWall} onChange={setVesselWall} unit="mm" min={0.2} max={12} step={0.1} />
+                    </div>
+                    <div className="metric-grid compact">
+                      <Metric label="Hoop stress" value={`${fmt(vessel.hoopMPa, 2)} MPa`} hint="pD / 2t" />
+                      <Metric label="Axial stress" value={`${fmt(vessel.axialMPa, 2)} MPa`} hint="pD / 4t" />
+                      <Metric label="von Mises" value={`${fmt(vessel.vonMisesMPa, 2)} MPa`} hint={`Δp ${fmt(gaugePressure / 1e5, 2)} bar`} />
+                      <Metric label="Yield SF" value={fmt(vesselSF, 1)} hint="effective yield" tone={vesselSF >= 2 ? 'good' : vesselSF >= 1 ? undefined : 'bad'} />
+                    </div>
+                    <div className={`inline-note ${vesselSF >= 2 ? 'good' : 'warn'}`}>
+                      {vesselSF >= 2 ? <Check size={13} /> : <TriangleAlert size={13} />}
+                      {vesselSF >= 2 ? '≥ 2× effective-yield margin at this wall.' : vesselSF >= 1 ? 'Below a 2× target — thicken, reduce diameter or change material.' : 'Below effective yield — not a safe geometry.'}
+                    </div>
+                  </div>
+
+                  <div className="section-block">
+                    <div className="block-head"><span>Tensile coupon</span><span className="block-hint">measured force / area</span></div>
+                    <div className="control-grid two">
+                      <NumberInput label="Failure force" value={couponForce} onChange={setCouponForce} unit="N" min={0} step={10} />
+                      <NumberInput label="Cross-section" value={couponArea} onChange={setCouponArea} unit="mm²" min={0.1} step={1} />
+                    </div>
+                    <div className="property-rows">
+                      <div><span>Apparent tensile strength</span><b>{fmt(couponStress, 1)} MPa</b></div>
+                      <div><span>SF vs effective yield</span><b className={couponSF >= 1 ? 'ok-text' : 'bad-text'}>{fmt(couponSF, 2)}</b></div>
+                      <div><span>SF vs effective ultimate</span><b>{fmt(effectiveUltimate(material) / Math.max(couponStress, 1e-9), 2)}</b></div>
+                    </div>
+                  </div>
+
+                  <div className="section-block">
+                    <div className="block-head"><span>Imported model mass</span><span className="block-hint">{material.short}</span></div>
+                    {model ? (
+                      <div className="property-rows">
+                        <div><span>Mesh volume</span><b>{fmt(model.stats.volumeMm3, 0)} mm³</b></div>
+                        <div><span>Mass in {material.short}</span><b>{fmt(modelMassG, 1)} g</b></div>
+                        <div><span>Envelope</span><b>{fmt(model.stats.size.x, 1)} × {fmt(model.stats.size.y, 1)} × {fmt(model.stats.size.z, 1)} mm</b></div>
+                      </div>
+                    ) : (
+                      <div className="inline-note">Import a mesh to estimate mass in this material.</div>
+                    )}
+                  </div>
+                  <div className="inspector-foot-note">Thin-wall hoop model assumes a closed cylindrical pressure boundary and gauge pressure Psat − 1 atm. Coupon values are user inputs; printed-material strength depends on orientation and process. Static notes are qualitative.</div>
+                </>
+              )}
+
+              {tab === 'generative' && (
+                <>
+                  <div className="inspector-head">
+                    <span className="eyebrow">Candidate explorer</span>
+                    <span className="mono-tag">beam screen</span>
+                  </div>
+                  <div className="material-tabs gen-tabs">
+                    {MATERIALS.map((m) => (
+                      <button key={m.id} className={genMaterialId === m.id ? 'on' : ''} onClick={() => setGenMaterialId(m.id)}>
+                        <i style={{ background: m.swatch }} />
+                        <span>{m.family === 'polymer' ? 'PA-CF 3D print' : m.short}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="control-grid two">
+                    <NumberInput label="Tip load" value={genLoad} onChange={setGenLoad} unit="N" min={1} max={2000} step={5} />
+                    <NumberInput label="Safety target" value={genTargetSF} onChange={setGenTargetSF} unit="×" min={1} max={8} step={0.1} />
+                    <NumberInput label="Length" value={genLength} onChange={setGenLength} unit="mm" min={20} max={300} step={5} />
+                    <NumberInput label="Width" value={genWidth} onChange={setGenWidth} unit="mm" min={10} max={120} step={1} />
+                  </div>
+                  <div className="inline-note">
+                    <Info size={13} /> Fixed root moment · base 4 mm · rib count 3–8 · thickness 1.2–5.4 mm · height 10–50 mm.
+                  </div>
+
+                  <div className="section-block">
+                    <div className="block-head"><span>Feasible candidates</span><span className="block-hint">{candidates.length} ranked by mass</span></div>
+                    <div className="candidate-list">
+                      {candidates.map((c, index) => (
+                        <button
+                          key={c.id}
+                          className={`candidate ${selectedCandidate?.id === c.id ? 'on' : ''}`}
+                          onClick={() => setSelectedCandidateId(c.id)}
+                        >
+                          <span className="candidate-rank">{String(index + 1).padStart(2, '0')}</span>
+                          <span className="candidate-main">
+                            <b>{c.ribs} ribs · {c.ribThicknessMm.toFixed(1)} × {c.ribHeightMm.toFixed(0)} mm</b>
+                            <span>{fmt(c.massG, 1)} g · SF {fmt(c.safetyFactor, 1)} · {fmt(c.deflectionMm, 2)} mm tip deflection</span>
+                          </span>
+                          <span className={`candidate-dot ${c.feasible ? 'ok' : 'warn'}`} />
+                        </button>
+                      ))}
+                    </div>
+                    {selectedCandidate && !selectedCandidate.feasible && (
+                      <div className="inline-note warn"><TriangleAlert size={13} /> No candidate reaches the target. Showing the highest safety factors instead.</div>
+                    )}
+                  </div>
+
+                  {selectedCandidate && (
+                    <>
+                      <div className="metric-grid compact">
+                        <Metric label="Mass" value={`${fmt(selectedCandidate.massG, 1)} g`} hint={genMaterial.short} />
+                        <Metric label="Safety factor" value={fmt(selectedCandidate.safetyFactor, 2)} hint={`target ${genTargetSF}×`} tone={selectedCandidate.feasible ? 'good' : 'bad'} />
+                        <Metric label="Bending stress" value={`${fmt(selectedCandidate.stressMPa, 1)} MPa`} hint="root extreme fibre" />
+                        <Metric label="Tip deflection" value={`${fmt(selectedCandidate.deflectionMm, 2)} mm`} hint={`${fmt(selectedCandidate.stiffnessNmm, 0)} N/mm`} />
+                      </div>
+                      <div className="property-rows compact">
+                        <div><span>Second moment I</span><b>{fmt(selectedCandidate.secondMomentMm4, 0)} mm⁴</b></div>
+                        <div><span>Section modulus</span><b>{fmt(selectedCandidate.secondMomentMm4 / selectedCandidate.extremeFiberMm, 0)} mm³</b></div>
+                        <div><span>Volume estimate</span><b>{fmt(selectedCandidate.volumeMm3, 0)} mm³</b></div>
+                        <div><span>Material</span><b>{genMaterial.name}</b></div>
+                      </div>
+                    </>
+                  )}
+                  <div className="section-actions">
+                    <button className="btn btn-dark btn-wide" onClick={() => generatedGeometry && selectedCandidate && downloadText(`SimBase_${selectedCandidate.id}.stl`, geometryToAsciiStl(generatedGeometry, `SimBase_${selectedCandidate.id}`), 'model/stl')} disabled={!generatedGeometry}>
+                      <Download size={14} /> Export selected STL
+                    </button>
+                    <button className="btn btn-wide" onClick={() => { setSelectedCandidateId(candidates[0]?.id ?? null) }} disabled={!candidates.length}>
+                      <Sparkles size={14} /> Reset to lightest
+                    </button>
+                  </div>
+                  <div className="inspector-foot-note">Generative screening uses a cantilevered composite-section beam model (root moment F·L). It is a concept filter, not FEA. Validate the exported part with the real load case, print orientation and test.</div>
+                </>
+              )}
+            </aside>
+          </div>
+        </main>
+      </div>
+
+      <input ref={inputRef} className="file-input" type="file" accept=".stl,.obj,model/stl,model/obj" onChange={onFileChange} />
+    </div>
+  )
+}
