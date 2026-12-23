@@ -1,10 +1,10 @@
 # SimBase
 
-A local-first engineering workbench for **geometry preparation, axisymmetric laminar flow, butane-vapour properties, pressure-vessel screening and Anton-style generative design**. Import STL, OBJ, PLY, 3MF, GLTF/GLB, STEP or IGES; inspect bodies and mesh health; select mesh objects, faces, edges and vertices; solve a reduced-order flow field; and generate a coloured topology-optimised solid.
+A local-first engineering workbench for **geometry preparation, axisymmetric laminar flow, butane-vapour properties, pressure-vessel screening and real 3D generative design**. Import STL, OBJ, PLY, 3MF, GLTF/GLB, STEP or IGES; inspect bodies and mesh health; solve a reduced-order flow field; and generate a smooth, validated, stress-coloured 3D part through **Topology Agent**.
 
-> **Stage 1 status:** geometry engine + transparent top-bar workbench UI + Anton-style coloured generative design are implemented. General 3D CFD (OpenFOAM/SU2), CalculiX FEA and Gmsh meshing are not yet installed/working on this machine — see [docs/AUDIT.md](docs/AUDIT.md) and [docs/ROADMAP.md](docs/ROADMAP.md). No unavailable solver is represented with synthetic data.
+> **Stage 1 status:** geometry engine + transparent top-bar workbench UI + **Topology Agent 3D backend** are implemented. Real 3D generative design requires the local Python backend (`npm run setup:agent`, then `simbase`); the static GitHub Pages demo cannot execute it. General 3D CFD (OpenFOAM/SU2), CalculiX FEA and Gmsh meshing are not yet installed/working on this machine — see [docs/AUDIT.md](docs/AUDIT.md) and [docs/ROADMAP.md](docs/ROADMAP.md). No unavailable solver is represented with synthetic data.
 
-**Live demo:** https://sebastianmiletic.github.io/SimBase/
+**Live demo (static UI):** https://sebastianmiletic.github.io/SimBase/ — geometry, flow and strength work online; 3D generative design needs `simbase` locally.
 
 ![SimBase generative design](docs/screenshots/05-generative.png)
 
@@ -22,34 +22,37 @@ A local-first engineering workbench for **geometry preparation, axisymmetric lam
   - thin-wall pressure-vessel screen using butane saturation pressure (gauge) → hoop, axial and von Mises stress, effective-yield safety factor;
   - tensile-coupon check from force / cross-section;
   - electrostatic/process note per material and imported-model mass.
-- **Generative design — Anton-style narrow-band SIMP.** A 2D plane-stress Q4 cantilever domain is optimised with density filtering, SIMP penalisation, optimality-criteria updates and, after the initial iterations, a moving narrow band around the solid/void interface (adapted from [Anton](https://github.com/senthurayyappan/anton) — see [docs/ANTON.md](docs/ANTON.md)). Thresholded topology is extruded to depth as a voxel-boundary STL. The 3D model is coloured by real **density** or **element-centroid von Mises stress** (blue → teal → amber → orange); Mono is available too. Reports mass, stiffness, tip deflection, peak stress, safety factor and narrow-band cell count.
-- **Clean top-bar UI.** Transparent frosted-glass top navigation, full-viewport 3D stage, floating translucent inspector, component browser, colour legend and responsive mobile layout — no sidebar.
+- **Real 3D generative design — [Topology Agent](https://github.com/sertouhaytam-hub/topology-agent).** Local Python backend using SIMP on 8-node hexahedra, β-continuation, pyamg, marching cubes, Taubin smoothing, watertight STL, voxel re-analysis and printability checks. Presets: cantilever, wall bracket, motor mount (two load cases), MBB beam. The 3D viewer is coloured by the **real validation von Mises field mapped onto the STL surface** (linear static screening; p99-capped scale, Mono toggle), with density/stress validation images, check list, oriented STL export and validation report. See [docs/TOPOLOGY_AGENT.md](docs/TOPOLOGY_AGENT.md).
+- **Clean top-bar UI.** Transparent frosted-glass top navigation, full-viewport 3D stage, floating translucent inspector, component browser, 3D run progress, real stress-colour legend and responsive mobile layout — no sidebar.
 
 ## Screens
 
-| Geometry | Generative — density | Generative — stress |
+| Geometry | 3D generative — progress | 3D generative — validated result |
 | --- | --- | --- |
-| ![Geometry](docs/screenshots/02-model.png) | ![Generative density](docs/screenshots/05-generative.png) | ![Generative stress](docs/screenshots/08-generative-stress.png) |
+| ![Geometry](docs/screenshots/02-model.png) | ![Generative progress](docs/screenshots/08-generative-progress.png) | ![Generative stress](docs/screenshots/05-generative.png) |
 
 ## Run locally
 
 ```sh
 npm install
-npm run dev        # Vite development server
-npm test           # flow, butane and SIMP topology self-tests
+npm run setup:agent      # init the Topology Agent submodule + uv sync (first time only)
+npm run dev              # Vite dev server; see docs/TOPOLOGY_AGENT.md for backend on :8765
+npm test                 # flow, butane and SIMP topology self-tests
 npm run test:lightsaber  # optional local regression against local lightsaber/chamber STL files
-npm run build      # production build in dist/
-npm run preview    # serve dist/
+npm run build            # production build in dist/
+npm run preview          # static preview only (no 3D backend)
 ```
+
+**Requirements for 3D generative design:** [`uv`](https://docs.astral.sh/uv/) + git + ~300 MB for the Python environment. The Python engine lives in the MIT-licensed [Topology Agent](https://github.com/sertouhaytam-hub/topology-agent) submodule; integration details and limits are in [docs/TOPOLOGY_AGENT.md](docs/TOPOLOGY_AGENT.md).
 
 ### Launch with the `simbase` command
 
 ```sh
 npm link           # once, from this folder (creates the global `simbase` command)
-simbase            # rebuilds, stops a previous SimBase preview, starts localhost and opens it
+simbase            # rebuilds, stops a previous local server, starts Python + UI, opens browser
 ```
 
-`simbase` serves only on `127.0.0.1` / `localhost`, picks the next free port if 4173 is busy, and opens the app in your default browser. Set `SIMBASE_PORT=4180` to choose a port or `SIMBASE_NO_OPEN=1` to skip opening the browser. Stop it with `Ctrl+C`.
+`simbase` serves only on `127.0.0.1` / `localhost`, picks the next free port if 4173 is busy, and opens the app in your default browser. When the Topology Agent environment is present it starts `backend/server.py` (static UI + real 3D engine API); otherwise it falls back to a static preview and the Generative tab shows setup instructions. Set `SIMBASE_PORT=4180` to choose a port, `SIMBASE_NO_OPEN=1` to skip opening the browser, or `SIMBASE_STATIC=1` to force static preview. Stop it with `Ctrl+C`.
 
 Sample model: `public/samples/demo-nozzle.stl` — an axisymmetric stepped nozzle with a 1.2 → 2.5 → 1.6 mm radius bore and a 48 mm length. Use **Load demo** in the app.
 
@@ -71,7 +74,7 @@ This is a **concept-screening workbench**, not a certified CFD or FEA package.
 - Flow uses reduced-order axisymmetric Darcy flow; radial flow, inertia, turbulence, compressibility, multiphase flashing, free surfaces and combustion are not solved. The local permeability is calibrated to Poiseuille profiles and is most trustworthy for slender through-bores.
 - Roper flame height is an empirical free-jet estimate; it does not model a screen, co-flow shroud, confinement or soot. The well-known tension between needle-scale orifices and a tall laminar flame is shown directly in the orifice table.
 - Pressure-vessel stress is thin-wall membrane theory; it ignores openings, threads, layer lines, creep, buckling and stress concentrations. Printed PA-CF uses a 0.55 effective-strength knockdown; verify with coupons in the real print orientation.
-- Generative design is a browser-native 2D Anton-style narrow-band SIMP adaptation (Q4 plane stress, density filter r = 1.5, SIMP p = 3, OC update, narrow interface band). It is not the Blender/Taichi Anton add-on and does not yet use implicit/metaball surfaces; it extrudes a thresholded voxel field. Density/stress colours are computed from the real fields. Stress is an element-centroid screen, not full 3D FEA; the material budget is the active optimisation constraint and the safety factor is a post-check. Validate the exported STL with the real load case and physical test.
+- Generative design is a **3D linear-static SIMP screening tool** supplied by Topology Agent: 8-node hex elements, density filter, β-continuation/projection, pyamg solve, marching cubes/Taubin surface, re-analysis and print checks. It is not certified FEA and ignores layer anisotropy, fatigue, buckling, contact, thermal effects and large deformation. Coarse runs take ~2.5–4.5 min on this laptop; full resolution is slower. Surface colours map the real validation von Mises field from voxels to triangle centroids and average at shared vertices; the scale is p99-capped. Validate the exported STL with the real load case and physical tests. The static GitHub Pages demo cannot run the Python engine; use `simbase` locally.
 - Material values are typical screening values, not design allowables. Static guidance is qualitative; validate surface resistance/continuity and ground paths.
 
 ## Roadmap
@@ -79,7 +82,7 @@ This is a **concept-screening workbench**, not a certified CFD or FEA package.
 - Full 3D laminar Navier–Stokes / immersed-boundary solver and mesh adaptivity.
 - Multiphase butane vaporisation / flashing and phase-distribution model.
 - Co-flow shroud, preheat vaporiser, fin thermal resistance and hydrostatic fill/overfill calculators.
-- FEA-style stress screening on imported geometry, stress-constrained topology optimisation and smooth iso-surface extraction.
+- FEA-style stress screening on imported geometry and stress-constrained topology optimisation on user-imported CAD domains.
 - Test log/report export and shareable project files.
 
 ## Project layout
@@ -92,21 +95,26 @@ src/lib/butane.ts           butane properties, Roper, orifice table, vessel stre
 src/lib/materials.ts        printed / metal material cards
 src/lib/mesh.ts             STL/OBJ/PLY/3MF/GLTF/GLB + STEP/IGES OCCT import, diagnostics, repair
 src/lib/flow.ts             axisymmetric slice extraction + CG flow solver
-src/lib/topology.ts         SIMP topology optimisation, voxel extrusion, STL export
+src/lib/topology.ts         browser SIMP 2D benchmark/self-test (Stage 1 reference)
+src/lib/agent.ts            Topology Agent client, preset metadata, real stress colour mapping
+src/hooks/useAgentDesign.ts workflow state machine, progress, stop, export
+backend/server.py           local server: static dist + /ta upstream API + stress-field colours
+vendor/topology-agent/      MIT Topology Agent submodule (real 3D engine)
+scripts/setup-topology-agent.sh  one-time submodule + uv environment setup
 src/lib/selftest.ts         headless numerical smoke test
 src/lib/topology_selftest.ts SIMP topology + STL smoke test
 scripts/lightsaber_regression.ts  optional local STL regression
-docs/ANTON.md              Anton reference, browser adaptation and limits
+docs/TOPOLOGY_AGENT.md     Topology Agent integration, setup, colours and limits
 public/samples/             demo nozzle STL
 ```
 
 ## Stage 1 verification
 
 - `npm run build` passes with OCCT WASM bundled.
-- `npm test` passes flow/thermo and SIMP topology tests.
+- `npm test` passes flow/thermo and 2D SIMP-reference tests.
+- **Topology Agent end-to-end browser run:** Cantilever preset, coarse 3D, 30% material → 9,216 hex elements, 205 iterations, 112 g, SF 7.06, max displacement 0.228 mm, all five validation checks passed, real stress-coloured 3D model, oriented STL export and report link worked; zero console errors. Full details and limits in [docs/TOPOLOGY_AGENT.md](docs/TOPOLOGY_AGENT.md).
 - Multi-body STEP assembly import verified: 10 named bodies, selection, hide and health report.
 - 3MF, OBJ, PLY and STL import verified; demo nozzle remains watertight.
-- Full browser interaction test passed with zero console errors.
 
 ## License
 

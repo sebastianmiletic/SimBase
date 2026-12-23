@@ -65,7 +65,8 @@ Date: 2026-12-23 · Host: macOS arm64, Apple M4, 16 GB RAM
 - Updated import UI and accepted formats; preserved flow, strength and SIMP topology studies.
 - Regression tests passed on demo nozzle, multi-body STEP assembly, 3MF, OBJ, PLY and lightsaber STL files.
 - UI refreshed using Toolkit reference: transparent top-bar navigation (no sidebar), full-viewport transparent Canvas, floating glass inspector, mobile layout.
-- Generative design extended with an Anton-style narrow-band active set and real density/stress colour maps on the 3D model. Full Blender/Taichi Anton cannot run in this static browser; see `docs/ANTON.md`.
+- Generative design replaced with the real **Topology Agent** 3D engine (MIT submodule): 8-node hex SIMP, pyamg, marching cubes/Taubin surface, voxel re-analysis, print checks, oriented STL/report export, progress/stop and real validation-stress colours mapped onto the 3D surface. See `docs/TOPOLOGY_AGENT.md`.
+- Local launcher now runs `backend/server.py` (static UI + Topology Agent API) with static-preview fallback.
 
 ## Honest Stage 1 limitations
 

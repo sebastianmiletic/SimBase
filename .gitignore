@@ -5,3 +5,6 @@ dist
 
 qa
 *.tsbuildinfo
+.simbase-runs
+.simbase-server.pid
+__pycache__/

@@ -328,7 +328,8 @@ function updateOC(
   return { rho: next, lambda }
 }
 
-// Anton-style narrow band: after the initial design settles, evolve only cells
+// Narrow-band reference (superseded in the UI by the real Topology Agent 3D backend):
+// after the initial design settles, evolve only cells
 // near the solid/void interface (dilated by one neighbourhood) and freeze the
 // deep interior/void. This mirrors the narrow-band active-set idea in Anton
 // (spgrid_topo_opt) as a browser-side 2D adaptation.

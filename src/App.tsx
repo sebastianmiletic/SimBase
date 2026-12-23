@@ -19,6 +19,7 @@ import {
   Scissors,
   ShieldCheck,
   Sparkles,
+  Square,
   TriangleAlert,
   Upload,
   Waves,
@@ -41,7 +42,8 @@ import {
 } from './lib/butane'
 import { effectiveUltimate, effectiveYield, MATERIALS, MATERIAL_BY_ID } from './lib/materials'
 import { buildFlowColoredGeometry, runAxisymmetricFlow, type FlowAxis, type FlowResult } from './lib/flow'
-import { buildColoredTopologyGeometry, downloadTopologyStl, runTopologyDesign, type TopologyColorMode, type TopologyResult } from './lib/topology'
+import { AGENT_PRESETS, agentFileUrl, agentImageUrl, type AgentColorMode, type AgentPresetId } from './lib/agent'
+import { useAgentDesign } from './hooks/useAgentDesign'
 
 type Tab = 'model' | 'flow' | 'strength' | 'generative'
 type GridKey = 'draft' | 'balanced' | 'fine'
@@ -50,12 +52,6 @@ const GRIDS: Record<GridKey, { nr: number; nz: number; label: string }> = {
   draft: { nr: 36, nz: 84, label: 'Draft' },
   balanced: { nr: 44, nz: 104, label: 'Balanced' },
   fine: { nr: 56, nz: 132, label: 'Fine' },
-}
-
-const TOPO_GRIDS: Record<GridKey, { nelx: number; label: string }> = {
-  draft: { nelx: 36, label: 'Coarse' },
-  balanced: { nelx: 48, label: 'Standard' },
-  fine: { nelx: 64, label: 'Fine' },
 }
 
 const SECTIONS: Array<{ id: Tab; no: string; label: string; icon: typeof Box }> = [
@@ -82,9 +78,9 @@ const PAGE_META: Record<Tab, { kicker: string; title: string; description: strin
     description: 'Screen pressure-vessel stress, effective material strength and a tensile coupon against your selected printed or metal variant.',
   },
   generative: {
-    kicker: '04 / GENERATIVE · ANTON NARROW-BAND',
+    kicker: '04 / GENERATIVE · TOPOLOGY AGENT 3D',
     title: 'Only where the load path needs it.',
-    description: 'Anton-style narrow-band topology optimisation. Minimise compliance, colour the design by density or stress, export STL.',
+    description: 'Real 3D SIMP optimisation through Topology Agent: smooth STL, validation, printability and stress-coloured 3D preview.',
   },
 }
 
@@ -172,23 +168,30 @@ export default function App() {
   const [couponForce, setCouponForce] = useState(800)
   const [couponArea, setCouponArea] = useState(30)
 
-  const [genMaterialId, setGenMaterialId] = useState('pa-cf-printed')
-  const [genLoad, setGenLoad] = useState(120)
-  const [genLength, setGenLength] = useState(90)
-  const [genHeight, setGenHeight] = useState(50)
-  const [genThickness, setGenThickness] = useState(14)
-  const [genVolume, setGenVolume] = useState(0.3)
-  const [genTargetSF, setGenTargetSF] = useState(2)
-  const [topoGridKey, setTopoGridKey] = useState<GridKey>('balanced')
-  const [topo, setTopo] = useState<TopologyResult | null>(null)
-  const [topoBusy, setTopoBusy] = useState(false)
-  const [topoProgress, setTopoProgress] = useState(0)
-  const [topoError, setTopoError] = useState<string | null>(null)
-  const [topoRunToken, setTopoRunToken] = useState(0)
-  const [topoColorMode, setTopoColorMode] = useState<TopologyColorMode>('density')
-
   const material = MATERIAL_BY_ID[materialId]
-  const genMaterial = MATERIAL_BY_ID[genMaterialId]
+  const {
+    status: agentStatus,
+    refreshStatus: refreshAgentStatus,
+    preset: agentPreset,
+    choosePreset: chooseAgentPreset,
+    resolution: agentResolution,
+    setResolution: setAgentResolution,
+    volumePct: agentVolumePct,
+    setVolumePct: setAgentVolumePct,
+    stage: agentStage,
+    busy: agentBusy,
+    progress: agentProgress,
+    data: agentData,
+    agentModel,
+    colorField: agentColors,
+    colorMode: agentColorMode,
+    setColorMode: setAgentColorMode,
+    coloredGeometry: generatedGeometry,
+    message: agentMessage,
+    run: runAgentDesign,
+    stop: stopAgentDesign,
+    exportDesign: exportAgentDesign,
+  } = useAgentDesign()
 
   const registerModel = (loaded: LoadedModel) => {
     setModel(loaded)
@@ -282,53 +285,6 @@ export default function App() {
     }
   }, [model, qLpm, flowTemp, flowAxis, gridKey])
 
-  useEffect(() => {
-    if (tab !== 'generative') return
-    let cancelled = false
-    setTopoBusy(true)
-    setTopoProgress(0)
-    setTopoError(null)
-    const timer = window.setTimeout(() => {
-      void runTopologyDesign(
-        {
-          loadN: genLoad,
-          lengthMm: genLength,
-          heightMm: genHeight,
-          thicknessMm: genThickness,
-          volumeFraction: genVolume,
-          targetSF: genTargetSF,
-          nelx: TOPO_GRIDS[topoGridKey].nelx,
-          material: genMaterial,
-        },
-        (progress) => {
-          if (!cancelled) setTopoProgress(progress)
-        },
-        64,
-      )
-        .then((result) => {
-          if (!cancelled) {
-            setTopo(result)
-            setTopoProgress(1)
-          }
-        })
-        .catch((e) => {
-          if (!cancelled) {
-            setTopo(null)
-            setTopoError(e instanceof Error ? e.message : 'Topology optimisation failed.')
-          }
-        })
-        .finally(() => {
-          if (!cancelled) setTopoBusy(false)
-        })
-    }, 280)
-    return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-    }
-  }, [tab, genLoad, genLength, genHeight, genThickness, genVolume, genTargetSF, genMaterial, topoGridKey, topoRunToken])
-
-  const generatedGeometry = useMemo(() => (topo ? buildColoredTopologyGeometry(topo, topoColorMode) : null), [topo, topoColorMode])
-
   const flowGeometry = useMemo(() => {
     if (!model || !flow) return null
     return buildFlowColoredGeometry(model.geometry, flow)
@@ -365,13 +321,29 @@ export default function App() {
     setMeshNotice(repaired.diagnostics.watertight ? 'Mesh welded and cleaned — now watertight.' : 'Mesh welded and cleaned; remaining defects listed.')
     setTab('model')
   }
-  const engineBusy = tab === 'generative' ? topoBusy : flowBusy
+  const engineBusy = tab === 'generative' ? agentBusy : flowBusy
   const engineText = tab === 'generative'
-    ? topoBusy
-      ? `Optimising topology · ${Math.round(topoProgress * 100)}%`
-      : topo
-        ? `Topology ready · ${topo.gridLabel} · ${fmt(topo.iterations, 0)} it`
-        : 'Generative idle'
+    ? agentStatus === undefined
+      ? 'Checking Topology Agent…'
+      : agentStatus === null
+        ? 'Topology Agent offline · run simbase locally'
+        : agentStage === 'starting'
+          ? 'Starting 3D design…'
+          : agentStage === 'optimizing'
+            ? `Optimising 3D · ${agentProgress.iteration ? `iter ${agentProgress.iteration}${agentProgress.maxIter ? `/${agentProgress.maxIter}` : ''}` : 'solving'}${agentProgress.elapsedS ? ` · ${Math.round(agentProgress.elapsedS)} s` : ''}`
+            : agentStage === 'surface'
+              ? 'Extracting smooth STL surface…'
+              : agentStage === 'validating'
+                ? `Re-analysing STL${agentProgress.message ? ` · ${agentProgress.message}` : '…'}`
+                : agentStage === 'print'
+                  ? 'Checking printability…'
+                  : agentStage === 'exporting'
+                    ? 'Exporting oriented STL…'
+                    : agentStage === 'ready' || agentStage === 'done'
+                      ? `3D topology ${agentStage === 'done' ? 'exported' : 'ready'} · ${agentData.optimization?.iterations ?? '—'} it · ${agentData.surface?.mass_g !== undefined ? `${fmt(agentData.surface.mass_g, 1)} g` : ''}`
+                      : agentStage === 'error'
+                        ? '3D design failed'
+                        : 'Topology Agent idle'
     : flowBusy
       ? 'Solving flow…'
       : flow
@@ -446,7 +418,7 @@ export default function App() {
           <h1>{page.title}</h1>
           <p>{page.description}</p>
           <div className="engine-status">
-            <span className={`status-dot ${engineBusy ? 'busy' : tab === 'generative' ? (topo ? 'ok' : '') : flow ? 'ok' : ''}`} />
+            <span className={`status-dot ${engineBusy ? 'busy' : tab === 'generative' ? (agentStage === 'ready' || agentStage === 'done' ? 'ok' : '') : flow ? 'ok' : ''}`} />
             <span>{engineText}</span>
           </div>
         </div>
@@ -459,7 +431,7 @@ export default function App() {
 
         {hasStageGeometry ? (
           <Viewer
-            key={`${model?.name ?? 'generated'}-${model?.stats.triangles ?? ''}-${isGenerative ? `gen-${topoColorMode}` : tab}`}
+            key={`${model?.name ?? 'generated'}-${model?.stats.triangles ?? ''}-${isGenerative ? `agent-${agentColorMode}` : tab}`}
             geometry={activeGeometry}
             parts={!isGenerative ? visibleParts : undefined}
             flowGeometry={!isGenerative ? flowGeometry : null}
@@ -483,11 +455,40 @@ export default function App() {
             </div>
           </div>
         ) : isGenerative ? (
-          <div className="empty-state">
+          <div className="empty-state agent-empty">
             <div className="empty-icon"><Sparkles size={26} strokeWidth={1.4} /></div>
-            <h2>{topoError ? 'Topology failed' : topoBusy ? 'Optimising topology…' : 'No topology yet'}</h2>
-            <p>{topoError ?? (topoBusy ? 'Solving finite elements and updating the narrow band' : 'Adjust the design domain and run again.')}</p>
-            {topoBusy && <div className="progress-track"><span style={{ width: `${Math.max(4, topoProgress * 100)}%` }} /></div>}
+            <h2>
+              {agentStatus === undefined
+                ? 'Checking Topology Agent…'
+                : agentStatus === null
+                  ? 'Topology Agent backend offline'
+                  : agentStage === 'error'
+                    ? '3D design failed'
+                    : agentBusy
+                      ? agentStage === 'starting'
+                        ? 'Preparing the 3D design space…'
+                        : agentStage === 'optimizing'
+                          ? 'Synthesising in 3D…'
+                          : agentStage === 'surface'
+                            ? 'Extracting the smooth surface…'
+                            : agentStage === 'validating'
+                              ? 'Re-analysing the STL…'
+                              : agentStage === 'print'
+                                ? 'Checking printability…'
+                                : 'Exporting the STL…'
+                      : 'No 3D design yet'}
+            </h2>
+            <p>
+              {agentStatus === null
+                ? 'Run npm run setup:agent, then start SimBase with simbase. The static web demo cannot run the Python 3D solver.'
+                : agentStage === 'error' && agentMessage
+                  ? agentMessage
+                  : agentBusy
+                    ? 'Topology Agent is solving 8-node hex finite elements, extracting a smooth STL and validating it.'
+                    : 'Pick a 3D preset in the inspector and run a real Topology Agent design.'}
+            </p>
+            {agentBusy && <div className="progress-track" style={{ maxWidth: 300 }}><span style={{ width: `${Math.max(4, agentProgress.iteration ? Math.min(92, 6 + 86 * (agentProgress.iteration / Math.max(agentProgress.maxIter ?? 250, 1))) : agentStage === 'optimizing' ? 6 : 80)}%` }} /></div>}
+            {agentStage === 'error' && agentMessage && <span className="empty-note">{agentMessage}</span>}
           </div>
         ) : (
           <div className="empty-state">
@@ -506,7 +507,7 @@ export default function App() {
           <>
             <div className="stage-controls">
               {isGenerative ? (
-                <span className="stage-tag"><Sparkles size={12} /> Anton narrow-band · {topo ? `${fmtInt(topo.bandCount)} band cells` : 'Q4 plane stress'}</span>
+                <span className="stage-tag"><Sparkles size={12} /> Topology Agent 3D · {agentData.optimization?.resolution ?? agentResolution} · {agentStage === 'done' ? 'exported' : 'SIMP + validation'}</span>
               ) : (
                 <>
                   <button className={`stage-toggle ${cutaway ? 'on' : ''}`} onClick={() => setCutaway((v) => !v)}><Scissors size={12} /> Cutaway</button>
@@ -525,7 +526,7 @@ export default function App() {
             </div>
             <div className="stage-corner">
               {isGenerative ? (
-                <span>{topo ? `${topo.gridLabel} elements · ${fmt(topo.volumeFractionActual * 100, 1)}% material · t ${fmt(topo.thicknessMm, 1)} mm` : 'SIMP · Q4 plane stress'}</span>
+                <span>{agentData.optimization ? `${fmtInt(agentData.optimization.n_elements ?? 0)} hex elements · ${fmtInt(agentData.optimization.iterations ?? 0)} iterations · ${fmt(agentData.surface?.mass_g ?? 0, 1)} g` : '3D SIMP · pyamg · smooth STL'}</span>
               ) : (
                 <span>{model ? `${model.components.length} ${model.components.length === 1 ? 'body' : 'bodies'} · ${fmtInt(model.stats.triangles)} tris · ${model.diagnostics.watertight ? 'watertight' : 'mesh defects'}` : `${flowAxis.toUpperCase()} axis · ready`}</span>
               )}
@@ -537,15 +538,15 @@ export default function App() {
                 <span>{flow.peakSpeedMmS.toFixed(0)} mm/s</span>
               </div>
             )}
-            {isGenerative && topo && (
+            {isGenerative && agentData.validation && agentColors && (
               <div className="stage-legend">
-                <span>{topoColorMode === 'mono' ? 'Monochrome' : topoColorMode === 'density' ? 'Density' : 'Stress'}</span>
-                {topoColorMode !== 'mono' && <div className="legend-ramp" />}
-                <span>{topoColorMode === 'mono' ? topo.material.short : topoColorMode === 'density' ? '0.4 → 1.0' : `0 → ${fmt(topo.maxStressMPa, 1)} MPa`}</span>
+                <span>{agentColorMode === 'mono' ? 'Monochrome' : 'Stress · p99'}</span>
+                {agentColorMode !== 'mono' && <div className="legend-ramp" />}
+                <span>{agentColorMode === 'mono' ? 'surface' : `0 → ${fmt(agentColors.p99_mpa ?? 0, 1)} MPa`}</span>
               </div>
             )}
-            {isGenerative && topoBusy && topo && (
-              <div className="stage-progress"><span className="spinner" /> Re-optimising topology · {Math.round(topoProgress * 100)}%</div>
+            {isGenerative && agentBusy && agentModel && (
+              <div className="stage-progress"><span className="spinner" /> {agentStage === 'validating' ? 'Re-analysing STL…' : agentStage === 'print' ? 'Checking printability…' : agentStage === 'exporting' ? 'Exporting STL…' : 'Working…'}</div>
             )}
             {dragging && <div className="drop-shade">Release to import a model</div>}
           </>
@@ -857,88 +858,219 @@ export default function App() {
               {tab === 'generative' && (
                 <>
                   <div className="inspector-head">
-                    <span className="eyebrow">Topology synthesis</span>
-                    <span className="mono-tag">SIMP · OC</span>
+                    <span className="eyebrow">Topology Agent · 3D</span>
+                    <span className="mono-tag">{agentStatus ? `v${agentStatus.version}` : agentStatus === null ? 'offline' : 'checking'}</span>
                   </div>
-                  <div className="material-tabs gen-tabs">
-                    {MATERIALS.map((m) => (
-                      <button key={m.id} className={genMaterialId === m.id ? 'on' : ''} onClick={() => setGenMaterialId(m.id)}>
-                        <i style={{ background: m.swatch }} />
-                        <span>{m.short}</span>
+
+                  {(agentStatus === undefined || agentStatus === null) && (
+                    <>
+                      <div className={`inline-note ${agentStatus === null ? 'warn' : ''}`}>
+                        {agentStatus === null ? <TriangleAlert size={13} /> : <span className="spinner" />}
+                        {agentStatus === undefined
+                          ? 'Checking for the local Topology Agent backend…'
+                          : 'The Python 3D engine is not reachable. The GitHub Pages demo is static; run the real engine locally.'}
+                      </div>
+                      <div className="agent-setup">
+                        <code>npm run setup:agent</code>
+                        <code>simbase</code>
+                      </div>
+                      <button className="btn btn-wide" onClick={() => void refreshAgentStatus()} disabled={agentBusy}>
+                        <Sparkles size={14} /> Check backend again
+                      </button>
+                    </>
+                  )}
+
+                  <div className="agent-presets" role="group" aria-label="3D design preset">
+                    {AGENT_PRESETS.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`agent-preset ${agentPreset === item.id ? 'on' : ''}`}
+                        onClick={() => chooseAgentPreset(item.id as AgentPresetId)}
+                        disabled={agentBusy}
+                      >
+                        <b>{item.label}</b>
+                        <span>{item.blurb}</span>
                       </button>
                     ))}
                   </div>
 
                   <div className="control-grid two">
-                    <NumberInput label="Tip load" value={genLoad} onChange={setGenLoad} unit="N" min={1} max={3000} step={5} />
-                    <NumberInput label="SF target · check" value={genTargetSF} onChange={setGenTargetSF} unit="×" min={1} max={10} step={0.1} />
-                    <NumberInput label="Span" value={genLength} onChange={setGenLength} unit="mm" min={30} max={300} step={5} />
-                    <NumberInput label="Height" value={genHeight} onChange={setGenHeight} unit="mm" min={15} max={200} step={5} />
-                    <NumberInput label="Depth" value={genThickness} onChange={setGenThickness} unit="mm" min={4} max={60} step={1} />
-                    <NumberInput label="Material budget" value={Math.round(genVolume * 100)} onChange={(v) => setGenVolume(Math.min(0.65, Math.max(0.1, v / 100)))} unit="%" min={10} max={65} step={1} />
-                  </div>
-                  <div className="segmented-row">
-                    <span className="field-label">Mesh resolution</span>
-                    <div className="segmented">
-                      {(Object.keys(TOPO_GRIDS) as GridKey[]).map((key) => (
-                        <button key={key} className={topoGridKey === key ? 'on' : ''} onClick={() => setTopoGridKey(key)}>{TOPO_GRIDS[key].label}</button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="inline-note">
-                    <Info size={13} /> Anton narrow-band SIMP: initial full-domain iterations, then only interface-band cells update. Left edge fixed, right edge loaded at mid-height, {Math.round(genVolume * 100)}% material, density filter r = 1.5, penalty 3.
-                  </div>
-                  <div className="segmented-row color-row">
-                    <span className="field-label">Surface colour</span>
-                    <div className="segmented three" role="group" aria-label="Topology colour map">
-                      {(['density', 'stress', 'mono'] as TopologyColorMode[]).map((mode) => (
-                        <button key={mode} className={topoColorMode === mode ? 'on' : ''} onClick={() => setTopoColorMode(mode)}>
-                          {mode === 'mono' ? 'Mono' : mode[0].toUpperCase() + mode.slice(1)}
-                        </button>
-                      ))}
+                    <NumberInput
+                      label="Material budget"
+                      value={agentVolumePct}
+                      onChange={(value) => setAgentVolumePct(Math.max(5, Math.min(60, Math.round(value))))}
+                      unit="%"
+                      min={5}
+                      max={60}
+                      step={1}
+                    />
+                    <div className="field">
+                      <span className="field-label">Resolution</span>
+                      <div className="segmented resolution-seg">
+                        {(['coarse', 'full'] as const).map((res) => (
+                          <button key={res} className={agentResolution === res ? 'on' : ''} onClick={() => setAgentResolution(res)} disabled={agentBusy}>
+                            {res === 'coarse' ? 'Coarse' : 'Full'}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
 
-                  {topoError && <div className="inline-note warn"><TriangleAlert size={13} /> {topoError}</div>}
-                  {topoBusy && (
-                    <div className="section-block tight">
-                      <div className="block-head"><span>Optimising density field</span><span className="block-hint">{Math.round(topoProgress * 100)}%</span></div>
-                      <div className="progress-track"><span style={{ width: `${Math.max(4, topoProgress * 100)}%` }} /></div>
+                  <div className="inline-note">
+                    <Info size={13} /> 8-node hex SIMP with β-continuation and pyamg, then marching cubes + Taubin smoothing, STL re-analysis and printability checks. Coarse is a preview; full is slower.
+                  </div>
+
+                  {agentModel && (
+                    <div className="segmented-row color-row">
+                      <span className="field-label">Surface colour</span>
+                      <div className="segmented" role="group" aria-label="3D surface colour">
+                        {(['stress', 'mono'] as AgentColorMode[]).map((mode) => (
+                          <button key={mode} className={agentColorMode === mode ? 'on' : ''} onClick={() => setAgentColorMode(mode)}>
+                            {mode === 'stress' ? 'Stress' : 'Mono'}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   )}
 
-                  {topo && (
+                  {agentMessage && <div className={`inline-note ${agentStage === 'error' ? 'warn' : ''}`}><TriangleAlert size={13} /> {agentMessage}</div>}
+
+                  {agentBusy && (
+                    <div className="section-block tight">
+                      <div className="block-head">
+                        <span>
+                          {agentStage === 'starting' ? 'Preparing design'
+                            : agentStage === 'optimizing' ? '3D SIMP optimisation'
+                              : agentStage === 'surface' ? 'Smooth surface extraction'
+                                : agentStage === 'validating' ? 'Re-analysing smoothed STL'
+                                  : agentStage === 'print' ? 'Printability screening'
+                                    : 'Exporting STL'}
+                        </span>
+                        <span className="block-hint">
+                          {agentStage === 'optimizing' && agentProgress.iteration ? `iter ${agentProgress.iteration} · β ${fmt(agentProgress.beta ?? 0, 1)}` : agentStage}
+                        </span>
+                      </div>
+                      {agentStage === 'optimizing' && (
+                        <>
+                          <div className="progress-track">
+                            <span style={{ width: `${Math.max(3, Math.min(94, 4 + 90 * ((agentProgress.iteration ?? 0) / Math.max(agentProgress.maxIter ?? 250, 1))))}%` }} />
+                          </div>
+                          <div className="agent-progress-grid">
+                            <span>Compliance <b>{fmt(agentProgress.compliance ?? NaN, 2)} N·mm</b></span>
+                            <span>Grayness <b>{fmt(agentProgress.graynessPct ?? NaN, 1)}%</b></span>
+                            <span>Elapsed <b>{fmt(agentProgress.elapsedS ?? NaN, 0)} s</b></span>
+                            <span>ETA <b>{agentProgress.etaS ? `${fmt(agentProgress.etaS, 0)} s` : '—'}</b></span>
+                          </div>
+                        </>
+                      )}
+                      {agentStage !== 'optimizing' && <div className="progress-track"><span style={{ width: agentStage === 'starting' ? '8%' : '82%' }} /></div>}
+                    </div>
+                  )}
+
+                  {agentData.optimization && (
                     <>
                       <div className="metric-grid compact">
-                        <Metric label="Mass" value={`${fmt(topo.massG, 1)} g`} hint={`${fmt(topo.volumeFractionActual * 100, 1)}% of domain · ${topo.material.short}`} />
-                        <Metric label="Safety factor" value={fmt(topo.safetyFactor, 2)} hint={`target ${genTargetSF}×`} tone={topo.feasible ? 'good' : 'bad'} />
-                        <Metric label="Tip deflection" value={`${fmt(topo.deflectionMm, 3)} mm`} hint={`${fmt(topo.stiffnessNmm, 0)} N/mm`} />
-                        <Metric label="Peak stress" value={`${fmt(topo.maxStressMPa, 2)} MPa`} hint={`p99 ${fmt(topo.p99StressMPa, 2)} MPa`} />
+                        <Metric label="Mass" value={`${fmt(agentData.surface?.mass_g ?? NaN, 1)} g`} hint={`${fmtInt(agentData.optimization.n_elements ?? 0)} hex elements`} />
+                        <Metric
+                          label="Safety factor"
+                          value={agentData.validation?.achieved_safety_factor !== undefined ? fmt(agentData.validation.achieved_safety_factor, 2) : '—'}
+                          hint={`target ${agentData.validation?.required_safety_factor ?? '—'}×`}
+                          tone={agentData.validation ? (agentData.validation.passed ? 'good' : 'bad') : undefined}
+                        />
+                        <Metric
+                          label="Displacement"
+                          value={agentData.validation?.max_displacement_mm !== undefined ? `${fmt(agentData.validation.max_displacement_mm, 3)} mm` : '—'}
+                          hint={agentData.validation?.max_displacement_limit_mm ? `limit ${agentData.validation.max_displacement_limit_mm} mm` : 'limit not set'}
+                        />
+                        <Metric
+                          label="Surface stress"
+                          value={agentColors ? `${fmt(agentColors.p99_mpa ?? 0, 1)} MPa` : '—'}
+                          hint={agentColors ? `p99 · max ${fmt(agentColors.max_mpa ?? 0, 1)} MPa` : 'after validation'}
+                        />
                       </div>
-                      <div className={`inline-note ${topo.feasible ? 'good' : 'warn'}`}>
-                        {topo.feasible ? <Check size={13} /> : <TriangleAlert size={13} />}
-                        {topo.feasible ? `Meets the ${genTargetSF}× effective-yield target at element-centroid stress.` : `Below ${genTargetSF}× target — increase material budget, reduce load or change material.`}
-                      </div>
+
+                      {agentData.validation && (
+                        <div className={`inline-note ${agentData.validation.passed ? 'good' : 'warn'}`}>
+                          {agentData.validation.passed ? <Check size={13} /> : <TriangleAlert size={13} />}
+                          {agentData.validation.passed
+                            ? `Validated: ${agentData.validation.checks?.length ?? 0} checks passed on the smoothed STL.`
+                            : 'Validation did not pass. Review the checks before exporting.'}
+                        </div>
+                      )}
+
+                      {agentData.validation?.checks && (
+                        <div className="section-block tight">
+                          <div className="block-head"><span>Validation checks</span><span className="block-hint">smoothed STL</span></div>
+                          <div className="agent-checks">
+                            {agentData.validation.checks.map((check) => (
+                              <div key={check.check} className={`agent-check ${check.pass ? 'pass' : check.warning_only ? 'warn' : 'fail'}`}>
+                                <span className="agent-check-mark">{check.pass ? <Check size={11} /> : <TriangleAlert size={11} />}</span>
+                                <span className="agent-check-name">{check.check}</span>
+                                <span className="agent-check-val">{typeof check.achieved === 'number' ? fmt(check.achieved, check.check === 'stress' ? 2 : 3) : String(check.achieved ?? '—')}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
                       <div className="property-rows compact">
-                        <div><span>Optimal topology</span><b>{topo.gridLabel} Q4 elements</b></div>
-                        <div><span>Anton narrow band</span><b>{topo.narrowBand ? `${fmtInt(topo.bandCount)} moving cells` : 'full domain'}</b></div>
-                        <div><span>Active elements</span><b>{fmtInt(topo.activeCount)} of {fmtInt(topo.nelx * topo.nely)}</b></div>
-                        <div><span>Extruded volume</span><b>{fmt((topo.activeCount * (topo.lengthMm / topo.nelx) * (topo.heightMm / topo.nely) * topo.thicknessMm), 0)} mm³</b></div>
-                        <div><span>Convergence</span><b>{topo.iterations} it · Δρ {topo.convergence.toFixed(3)}</b></div>
-                        <div><span>Material</span><b>{topo.material.name}</b></div>
+                        <div><span>Optimisation</span><b>{fmtInt(agentData.optimization.n_elements ?? 0)} hex · {fmtInt(agentData.optimization.iterations ?? 0)} iter</b></div>
+                        <div><span>Compliance</span><b>{fmt(agentData.optimization.compliance ?? NaN, 2)} N·mm</b></div>
+                        <div><span>Grayness</span><b>{fmt(agentData.optimization.grayness_pct ?? NaN, 2)}%</b></div>
+                        <div><span>Surface</span><b>{agentData.surface?.watertight ? 'watertight' : '—'} · {agentData.surface?.body_count ?? '—'} body · {fmt(agentData.surface?.volume_error_pct ?? NaN, 1)}% vol</b></div>
+                        <div><span>Print orientation</span><b>{agentData.print?.recommended_orientation ?? '—'}{agentData.print?.recommended?.build_height_mm ? ` · ${fmt(agentData.print.recommended.build_height_mm, 0)} mm` : ''}</b></div>
                       </div>
                     </>
                   )}
 
+                  {agentData.runId && agentData.attempt && agentData.validation && (
+                    <div className="section-block tight">
+                      <div className="block-head"><span>Validation views</span><span className="block-hint">Topology Agent</span></div>
+                      <div className="agent-images">
+                        <figure>
+                          <img src={agentImageUrl(agentData.runId, 'density', agentData.attempt)} alt="Optimised density field" />
+                          <figcaption>Density</figcaption>
+                        </figure>
+                        <figure>
+                          <img src={agentImageUrl(agentData.runId, 'stress', agentData.attempt)} alt="Re-analysed von Mises stress" />
+                          <figcaption>Stress</figcaption>
+                        </figure>
+                      </div>
+                      {agentData.print?.warnings?.length ? (
+                        <div className="inline-note warn"><TriangleAlert size={13} /> {agentData.print.warnings.join(' ')}</div>
+                      ) : null}
+                    </div>
+                  )}
+
                   <div className="section-actions">
-                    <button className="btn btn-dark btn-wide" onClick={() => topo && downloadTopologyStl(topo)} disabled={!topo || topoBusy}>
-                      <Download size={14} /> Export topology STL
+                    {agentBusy ? (
+                      <button className="btn btn-wide" onClick={() => void stopAgentDesign()}>
+                        <Square size={13} /> Stop run
+                      </button>
+                    ) : (
+                      <button
+                        className="btn btn-dark btn-wide"
+                        onClick={() => void runAgentDesign()}
+                        disabled={agentStatus === null || agentStatus === undefined}
+                      >
+                        <Sparkles size={14} /> {agentData.runId ? 'Run 3D design again' : 'Run 3D design'}
+                      </button>
+                    )}
+                    <button
+                      className="btn btn-wide"
+                      onClick={() => void exportAgentDesign()}
+                      disabled={!['ready', 'done'].includes(agentStage) || !agentData.print?.recommended_orientation || !agentData.validation || agentBusy}
+                    >
+                      <Download size={14} /> {agentStage === 'done' ? 'Export STL again' : 'Export final STL'}
                     </button>
-                    <button className="btn btn-wide" onClick={() => setTopoRunToken((v) => v + 1)} disabled={topoBusy}>
-                      <Sparkles size={14} /> Run topology again
-                    </button>
+                    {agentData.final?.ok && agentData.runId && (
+                      <a className="btn btn-wide" href={agentFileUrl(agentData.runId, 'report')} target="_blank" rel="noreferrer">
+                        <FileBox size={14} /> Open validation report
+                      </a>
+                    )}
                   </div>
-                  <div className="inspector-foot-note">Anton-style narrow-band SIMP adapted from github.com/senthurayyappan/anton to a browser 2D Q4 plane-stress solver (not the Blender/Taichi add-on). Density and element-centroid von Mises stress drive the surface colours; output is a voxel-boundary solid. Validate with full FEA and physical tests.</div>
+                  <div className="inspector-foot-note">Real 3D linear-static SIMP through github.com/sertouhaytam-hub/topology-agent (MIT). Colours map the validation von Mises field onto the surface; p99 cap shown in the legend. The model is an epistemic screening tool, not certified FEA; verify with physical tests.</div>
                 </>
               )}
       </aside>

@@ -21,6 +21,27 @@ function sleep(ms) {
 }
 
 async function stopPreviousPreview() {
+  const pidFile = path.join(root, '.simbase-server.pid')
+  if (fs.existsSync(pidFile)) {
+    try {
+      const pid = Number(fs.readFileSync(pidFile, 'utf8').trim())
+      if (Number.isInteger(pid) && pid > 0) {
+        try {
+          const cmd = spawnSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).stdout || ''
+          if (cmd.includes('backend/server.py') || cmd.includes('vite preview')) {
+            console.log(`SimBase · stopping previous local server (PID ${pid})…`)
+            try { process.kill(pid, 'SIGTERM') } catch {}
+            for (let i = 0; i < 25; i++) {
+              await sleep(100)
+              try { process.kill(pid, 0) } catch { break }
+            }
+            try { process.kill(pid, 'SIGKILL') } catch {}
+          }
+        } catch {}
+      }
+    } catch {}
+    try { fs.rmSync(pidFile, { force: true }) } catch {}
+  }
   const lockDir = path.join(root, 'node_modules', '.vite', 'lock')
   if (!fs.existsSync(lockDir)) return
   for (const file of fs.readdirSync(lockDir)) {
@@ -90,11 +111,31 @@ if (build.status !== 0) {
 await stopPreviousPreview()
 const port = await findPort(Number(process.env.SIMBASE_PORT || 4173))
 const url = `http://localhost:${port}/`
-const server = spawn('npm', ['run', 'preview', '--silent', '--', '--host', '127.0.0.1', '--port', String(port), '--strictPort', '--bypass-lock'], {
-  cwd: root,
-  stdio: 'inherit',
-  env: process.env,
-})
+const backend = path.join(root, 'backend', 'server.py')
+const agentDir = path.join(root, 'vendor', 'topology-agent')
+const agentPython = process.platform === 'win32'
+  ? path.join(agentDir, '.venv', 'Scripts', 'python.exe')
+  : path.join(agentDir, '.venv', 'bin', 'python')
+const useBackend = process.env.SIMBASE_STATIC !== '1' && fs.existsSync(backend) && fs.existsSync(agentPython)
+const pidFile = path.join(root, '.simbase-server.pid')
+let server
+if (useBackend) {
+  console.log('SimBase · starting Topology Agent 3D backend…')
+  server = spawn(agentPython, [backend, '--host', '127.0.0.1', '--port', String(port), '--dist', path.join(root, 'dist')], {
+    cwd: root,
+    stdio: 'inherit',
+    env: process.env,
+  })
+  try { fs.writeFileSync(pidFile, String(server.pid)) } catch {}
+} else {
+  console.log('SimBase · Topology Agent backend not installed — serving static UI only.')
+  console.log('SimBase · run `npm run setup:agent` once to enable real 3D generative design.')
+  server = spawn('npm', ['run', 'preview', '--silent', '--', '--host', '127.0.0.1', '--port', String(port), '--strictPort', '--bypass-lock'], {
+    cwd: root,
+    stdio: 'inherit',
+    env: process.env,
+  })
+}
 
 let opened = false
 const openTimer = setTimeout(() => {
@@ -104,6 +145,7 @@ const openTimer = setTimeout(() => {
 
 server.on('exit', (code) => {
   clearTimeout(openTimer)
+  try { if (fs.existsSync(pidFile) && Number(fs.readFileSync(pidFile, 'utf8').trim()) === server.pid) fs.rmSync(pidFile, { force: true }) } catch {}
   process.exit(code ?? 0)
 })
 server.on('error', (error) => {
