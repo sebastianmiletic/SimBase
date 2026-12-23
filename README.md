@@ -30,11 +30,20 @@ A browser engineering workbench for **axisymmetric laminar flow**, **butane-vapo
 
 ```sh
 npm install
-npm run dev        # local Vite server
+npm run dev        # Vite development server
 npm test           # headless solver/material/generative self-test
 npm run build      # production build in dist/
 npm run preview    # serve dist/
 ```
+
+### Launch with the `simbase` command
+
+```sh
+npm link           # once, from this folder (creates the global `simbase` command)
+simbase            # rebuilds, starts localhost on :4173 (or the next free port) and opens it
+```
+
+`simbase` serves only on `127.0.0.1` / `localhost`, picks the next free port if 4173 is busy, and opens the app in your default browser. Set `SIMBASE_PORT=4180` to choose a port or `SIMBASE_NO_OPEN=1` to skip opening the browser. Stop it with `Ctrl+C`.
 
 Sample model: `public/samples/demo-nozzle.stl` — an axisymmetric stepped nozzle with a 1.2 → 2.5 → 1.6 mm radius bore and a 48 mm length. Use **Load demo nozzle** in the app.
 
