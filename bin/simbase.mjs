@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process'
 import net from 'node:net'
+import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -11,8 +12,55 @@ function isFree(port) {
     const server = net.createServer()
     server.once('error', () => resolve(false))
     server.once('listening', () => server.close(() => resolve(true)))
-    server.listen(port, '127.0.0.1')
+    server.listen({ port, host: '127.0.0.1', exclusive: true })
   })
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function stopPreviousPreview() {
+  const lockDir = path.join(root, 'node_modules', '.vite', 'lock')
+  if (!fs.existsSync(lockDir)) return
+  for (const file of fs.readdirSync(lockDir)) {
+    if (!file.endsWith('.json')) continue
+    const lockPath = path.join(lockDir, file)
+    try {
+      const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'))
+      if (lock.command !== 'preview' || path.resolve(lock.root || '') !== root) continue
+      const pid = Number(lock.pid)
+      if (!Number.isInteger(pid) || pid <= 0) continue
+      let alive = true
+      try {
+        process.kill(pid, 0)
+      } catch {
+        alive = false
+      }
+      if (alive) {
+        console.log(`SimBase · stopping previous preview (PID ${pid})…`)
+        try {
+          process.kill(pid, 'SIGTERM')
+        } catch {}
+        for (let i = 0; i < 30; i++) {
+          await sleep(100)
+          try {
+            process.kill(pid, 0)
+          } catch {
+            alive = false
+            break
+          }
+        }
+        if (alive) {
+          try {
+            process.kill(pid, 'SIGKILL')
+          } catch {}
+          await sleep(150)
+        }
+      }
+      if (fs.existsSync(lockPath)) fs.rmSync(lockPath, { force: true })
+    } catch {}
+  }
 }
 
 async function findPort(start) {
@@ -39,9 +87,10 @@ if (build.status !== 0) {
   process.exit(build.status ?? 1)
 }
 
+await stopPreviousPreview()
 const port = await findPort(Number(process.env.SIMBASE_PORT || 4173))
 const url = `http://localhost:${port}/`
-const server = spawn('npm', ['run', 'preview', '--silent', '--', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+const server = spawn('npm', ['run', 'preview', '--silent', '--', '--host', '127.0.0.1', '--port', String(port), '--strictPort', '--bypass-lock'], {
   cwd: root,
   stdio: 'inherit',
   env: process.env,

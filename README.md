@@ -45,7 +45,7 @@ npm run preview    # serve dist/
 
 ```sh
 npm link           # once, from this folder (creates the global `simbase` command)
-simbase            # rebuilds, starts localhost on :4173 (or the next free port) and opens it
+simbase            # rebuilds, stops a previous SimBase preview, starts localhost and opens it
 ```
 
 `simbase` serves only on `127.0.0.1` / `localhost`, picks the next free port if 4173 is busy, and opens the app in your default browser. Set `SIMBASE_PORT=4180` to choose a port or `SIMBASE_NO_OPEN=1` to skip opening the browser. Stop it with `Ctrl+C`.
