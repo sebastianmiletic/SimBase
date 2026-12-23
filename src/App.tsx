@@ -38,13 +38,7 @@ import {
 } from './lib/butane'
 import { effectiveUltimate, effectiveYield, MATERIALS, MATERIAL_BY_ID } from './lib/materials'
 import { buildFlowColoredGeometry, runAxisymmetricFlow, type FlowAxis, type FlowResult } from './lib/flow'
-import {
-  buildBracketGeometry,
-  downloadText,
-  generateBracketCandidates,
-  geometryToAsciiStl,
-  type BracketCandidate,
-} from './lib/generative'
+import { downloadTopologyStl, runTopologyDesign, type TopologyResult } from './lib/topology'
 
 type Tab = 'model' | 'flow' | 'strength' | 'generative'
 type GridKey = 'draft' | 'balanced' | 'fine'
@@ -53,6 +47,12 @@ const GRIDS: Record<GridKey, { nr: number; nz: number; label: string }> = {
   draft: { nr: 36, nz: 84, label: 'Draft' },
   balanced: { nr: 44, nz: 104, label: 'Balanced' },
   fine: { nr: 56, nz: 132, label: 'Fine' },
+}
+
+const TOPO_GRIDS: Record<GridKey, { nelx: number; label: string }> = {
+  draft: { nelx: 36, label: 'Coarse' },
+  balanced: { nelx: 48, label: 'Standard' },
+  fine: { nelx: 64, label: 'Fine' },
 }
 
 const SECTIONS: Array<{ id: Tab; no: string; label: string; icon: typeof Box }> = [
@@ -80,8 +80,8 @@ const PAGE_META: Record<Tab, { kicker: string; title: string; description: strin
   },
   generative: {
     kicker: '04 / GENERATIVE',
-    title: 'Ribs where stiffness needs them.',
-    description: 'Explore rib count, thickness and height against a target safety factor. Rank feasible candidates by mass and export the geometry as STL.',
+    title: 'Only where the load path needs it.',
+    description: 'Actual SIMP topology optimization: fix the left edge, load the right edge, minimize compliance under a material budget and export the generated solid as STL.',
   },
 }
 
@@ -164,12 +164,18 @@ export default function App() {
   const [couponArea, setCouponArea] = useState(30)
 
   const [genMaterialId, setGenMaterialId] = useState('pa-cf-printed')
-  const [genLoad, setGenLoad] = useState(150)
-  const [genLength, setGenLength] = useState(80)
-  const [genWidth, setGenWidth] = useState(35)
+  const [genLoad, setGenLoad] = useState(120)
+  const [genLength, setGenLength] = useState(90)
+  const [genHeight, setGenHeight] = useState(50)
+  const [genThickness, setGenThickness] = useState(14)
+  const [genVolume, setGenVolume] = useState(0.3)
   const [genTargetSF, setGenTargetSF] = useState(2)
-  const [candidates, setCandidates] = useState<BracketCandidate[]>([])
-  const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null)
+  const [topoGridKey, setTopoGridKey] = useState<GridKey>('balanced')
+  const [topo, setTopo] = useState<TopologyResult | null>(null)
+  const [topoBusy, setTopoBusy] = useState(false)
+  const [topoProgress, setTopoProgress] = useState(0)
+  const [topoError, setTopoError] = useState<string | null>(null)
+  const [topoRunToken, setTopoRunToken] = useState(0)
 
   const material = MATERIAL_BY_ID[materialId]
   const genMaterial = MATERIAL_BY_ID[genMaterialId]
@@ -260,25 +266,51 @@ export default function App() {
   }, [model, qLpm, flowTemp, flowAxis, gridKey])
 
   useEffect(() => {
-    const next = generateBracketCandidates(
-      {
-        loadN: genLoad,
-        lengthMm: genLength,
-        widthMm: genWidth,
-        targetSF: genTargetSF,
-        material: genMaterial,
-      },
-      6,
-    )
-    setCandidates(next)
-    setSelectedCandidateId((previous) => (next.some((c) => c.id === previous) ? previous : next[0]?.id ?? null))
-  }, [genLoad, genLength, genWidth, genTargetSF, genMaterial])
+    if (tab !== 'generative') return
+    let cancelled = false
+    setTopoBusy(true)
+    setTopoProgress(0)
+    setTopoError(null)
+    const timer = window.setTimeout(() => {
+      void runTopologyDesign(
+        {
+          loadN: genLoad,
+          lengthMm: genLength,
+          heightMm: genHeight,
+          thicknessMm: genThickness,
+          volumeFraction: genVolume,
+          targetSF: genTargetSF,
+          nelx: TOPO_GRIDS[topoGridKey].nelx,
+          material: genMaterial,
+        },
+        (progress) => {
+          if (!cancelled) setTopoProgress(progress)
+        },
+        64,
+      )
+        .then((result) => {
+          if (!cancelled) {
+            setTopo(result)
+            setTopoProgress(1)
+          }
+        })
+        .catch((e) => {
+          if (!cancelled) {
+            setTopo(null)
+            setTopoError(e instanceof Error ? e.message : 'Topology optimisation failed.')
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setTopoBusy(false)
+        })
+    }, 280)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [tab, genLoad, genLength, genHeight, genThickness, genVolume, genTargetSF, genMaterial, topoGridKey, topoRunToken])
 
-  const selectedCandidate = candidates.find((c) => c.id === selectedCandidateId) ?? candidates[0] ?? null
-  const generatedGeometry = useMemo(() => {
-    if (!selectedCandidate) return null
-    return buildBracketGeometry(selectedCandidate, genLength, genWidth)
-  }, [selectedCandidate, genLength, genWidth])
+  const generatedGeometry = topo?.geometry ?? null
 
   const flowGeometry = useMemo(() => {
     if (!model || !flow) return null
@@ -287,6 +319,20 @@ export default function App() {
 
   const activeGeometry = tab === 'generative' ? generatedGeometry : model?.geometry ?? null
   const isGenerative = tab === 'generative'
+  const engineBusy = tab === 'generative' ? topoBusy : flowBusy
+  const engineText = tab === 'generative'
+    ? topoBusy
+      ? `Optimising topology · ${Math.round(topoProgress * 100)}%`
+      : topo
+        ? `Topology ready · ${topo.gridLabel} · ${fmt(topo.iterations, 0)} it`
+        : 'Generative idle'
+    : flowBusy
+      ? 'Solving flow…'
+      : flow
+        ? `Flow solved · ${flow.iterations} CG it`
+        : model
+          ? 'Flow pending'
+          : 'Waiting for a model'
   const page = PAGE_META[tab]
   const butane = butaneProps(flowTemp)
   const liquidVolume = liquidVolumeMl(30, flowTemp)
@@ -382,8 +428,8 @@ export default function App() {
               <p>{page.description}</p>
             </div>
             <div className="engine-status">
-              <span className={`status-dot ${flowBusy ? 'busy' : flow ? 'ok' : ''}`} />
-              <span>{flowBusy ? 'Solving flow…' : flow ? `Flow solved · ${flow.iterations} CG it` : model ? 'Flow pending' : 'Waiting for a model'}</span>
+              <span className={`status-dot ${engineBusy ? 'busy' : tab === 'generative' ? (topo ? 'ok' : '') : flow ? 'ok' : ''}`} />
+              <span>{engineText}</span>
             </div>
           </div>
 
@@ -411,6 +457,13 @@ export default function App() {
                   dark={false}
                   compact={isGenerative}
                 />
+              ) : isGenerative ? (
+                <div className="empty-state">
+                  <div className="empty-icon"><Sparkles size={26} strokeWidth={1.4} /></div>
+                  <h2>{topoError ? 'Topology failed' : topoBusy ? 'Optimising topology…' : 'No topology yet'}</h2>
+                  <p>{topoError ?? (topoBusy ? 'Solving finite elements and updating densities' : 'Adjust the design domain and run again.')}</p>
+                  {topoBusy && <div className="progress-track"><span style={{ width: `${Math.max(4, topoProgress * 100)}%` }} /></div>}
+                </div>
               ) : (
                 <div className="empty-state">
                   <div className="empty-icon"><FileBox size={28} strokeWidth={1.4} /></div>
@@ -428,7 +481,7 @@ export default function App() {
                 <>
                   <div className="stage-controls">
                     {isGenerative ? (
-                      <span className="stage-tag"><Sparkles size={12} /> Generated candidate</span>
+                      <span className="stage-tag"><Sparkles size={12} /> SIMP topology · extruded</span>
                     ) : (
                       <>
                         <button className={`stage-toggle ${cutaway ? 'on' : ''}`} onClick={() => setCutaway((v) => !v)}><Scissors size={12} /> Cutaway</button>
@@ -439,8 +492,8 @@ export default function App() {
                     )}
                   </div>
                   <div className="stage-corner">
-                    {isGenerative && selectedCandidate ? (
-                      <span>{selectedCandidate.ribs} ribs · {selectedCandidate.ribThicknessMm.toFixed(1)} mm · {selectedCandidate.ribHeightMm.toFixed(0)} mm</span>
+                    {isGenerative ? (
+                      <span>{topo ? `${topo.gridLabel} elements · ${fmt(topo.volumeFractionActual * 100, 1)}% material · t ${fmt(topo.thicknessMm, 1)} mm` : 'SIMP · Q4 plane stress'}</span>
                     ) : (
                       <span>{flowAxis.toUpperCase()} axis · {flow ? `${flow.nr} × ${flow.nz} grid` : 'ready'}</span>
                     )}
@@ -451,6 +504,9 @@ export default function App() {
                       <div className="legend-ramp" />
                       <span>{flow.peakSpeedMmS.toFixed(0)} mm/s</span>
                     </div>
+                  )}
+                  {isGenerative && topoBusy && topo && (
+                    <div className="stage-progress"><span className="spinner" /> Re-optimising topology · {Math.round(topoProgress * 100)}%</div>
                   )}
                   {dragging && <div className="drop-shade">Release to load STL / OBJ</div>}
                 </>
@@ -681,8 +737,8 @@ export default function App() {
               {tab === 'generative' && (
                 <>
                   <div className="inspector-head">
-                    <span className="eyebrow">Candidate explorer</span>
-                    <span className="mono-tag">beam screen</span>
+                    <span className="eyebrow">Topology synthesis</span>
+                    <span className="mono-tag">SIMP · OC</span>
                   </div>
                   <div className="material-tabs gen-tabs">
                     {MATERIALS.map((m) => (
@@ -692,64 +748,66 @@ export default function App() {
                       </button>
                     ))}
                   </div>
-                  <div className="control-grid two">
-                    <NumberInput label="Tip load" value={genLoad} onChange={setGenLoad} unit="N" min={1} max={2000} step={5} />
-                    <NumberInput label="Safety target" value={genTargetSF} onChange={setGenTargetSF} unit="×" min={1} max={8} step={0.1} />
-                    <NumberInput label="Length" value={genLength} onChange={setGenLength} unit="mm" min={20} max={300} step={5} />
-                    <NumberInput label="Width" value={genWidth} onChange={setGenWidth} unit="mm" min={10} max={120} step={1} />
-                  </div>
-                  <div className="inline-note">
-                    <Info size={13} /> Fixed root moment · base 4 mm · rib count 3–8 · thickness 1.2–5.4 mm · height 10–50 mm.
-                  </div>
 
-                  <div className="section-block">
-                    <div className="block-head"><span>Feasible candidates</span><span className="block-hint">{candidates.length} ranked by mass</span></div>
-                    <div className="candidate-list">
-                      {candidates.map((c, index) => (
-                        <button
-                          key={c.id}
-                          className={`candidate ${selectedCandidate?.id === c.id ? 'on' : ''}`}
-                          onClick={() => setSelectedCandidateId(c.id)}
-                        >
-                          <span className="candidate-rank">{String(index + 1).padStart(2, '0')}</span>
-                          <span className="candidate-main">
-                            <b>{c.ribs} ribs · {c.ribThicknessMm.toFixed(1)} × {c.ribHeightMm.toFixed(0)} mm</b>
-                            <span>{fmt(c.massG, 1)} g · SF {fmt(c.safetyFactor, 1)} · {fmt(c.deflectionMm, 2)} mm tip deflection</span>
-                          </span>
-                          <span className={`candidate-dot ${c.feasible ? 'ok' : 'warn'}`} />
-                        </button>
+                  <div className="control-grid two">
+                    <NumberInput label="Tip load" value={genLoad} onChange={setGenLoad} unit="N" min={1} max={3000} step={5} />
+                    <NumberInput label="SF target · check" value={genTargetSF} onChange={setGenTargetSF} unit="×" min={1} max={10} step={0.1} />
+                    <NumberInput label="Span" value={genLength} onChange={setGenLength} unit="mm" min={30} max={300} step={5} />
+                    <NumberInput label="Height" value={genHeight} onChange={setGenHeight} unit="mm" min={15} max={200} step={5} />
+                    <NumberInput label="Depth" value={genThickness} onChange={setGenThickness} unit="mm" min={4} max={60} step={1} />
+                    <NumberInput label="Material budget" value={Math.round(genVolume * 100)} onChange={(v) => setGenVolume(Math.min(0.65, Math.max(0.1, v / 100)))} unit="%" min={10} max={65} step={1} />
+                  </div>
+                  <div className="segmented-row">
+                    <span className="field-label">Mesh resolution</span>
+                    <div className="segmented">
+                      {(Object.keys(TOPO_GRIDS) as GridKey[]).map((key) => (
+                        <button key={key} className={topoGridKey === key ? 'on' : ''} onClick={() => setTopoGridKey(key)}>{TOPO_GRIDS[key].label}</button>
                       ))}
                     </div>
-                    {selectedCandidate && !selectedCandidate.feasible && (
-                      <div className="inline-note warn"><TriangleAlert size={13} /> No candidate reaches the target. Showing the highest safety factors instead.</div>
-                    )}
+                  </div>
+                  <div className="inline-note">
+                    <Info size={13} /> Left edge fixed · load split across the right edge at mid-height · minimize compliance at {Math.round(genVolume * 100)}% material. 64 SIMP iterations, density filter r = 1.5 elements.
                   </div>
 
-                  {selectedCandidate && (
+                  {topoError && <div className="inline-note warn"><TriangleAlert size={13} /> {topoError}</div>}
+                  {topoBusy && (
+                    <div className="section-block tight">
+                      <div className="block-head"><span>Optimising density field</span><span className="block-hint">{Math.round(topoProgress * 100)}%</span></div>
+                      <div className="progress-track"><span style={{ width: `${Math.max(4, topoProgress * 100)}%` }} /></div>
+                    </div>
+                  )}
+
+                  {topo && (
                     <>
                       <div className="metric-grid compact">
-                        <Metric label="Mass" value={`${fmt(selectedCandidate.massG, 1)} g`} hint={genMaterial.short} />
-                        <Metric label="Safety factor" value={fmt(selectedCandidate.safetyFactor, 2)} hint={`target ${genTargetSF}×`} tone={selectedCandidate.feasible ? 'good' : 'bad'} />
-                        <Metric label="Bending stress" value={`${fmt(selectedCandidate.stressMPa, 1)} MPa`} hint="root extreme fibre" />
-                        <Metric label="Tip deflection" value={`${fmt(selectedCandidate.deflectionMm, 2)} mm`} hint={`${fmt(selectedCandidate.stiffnessNmm, 0)} N/mm`} />
+                        <Metric label="Mass" value={`${fmt(topo.massG, 1)} g`} hint={`${fmt(topo.volumeFractionActual * 100, 1)}% of domain · ${topo.material.short}`} />
+                        <Metric label="Safety factor" value={fmt(topo.safetyFactor, 2)} hint={`target ${genTargetSF}×`} tone={topo.feasible ? 'good' : 'bad'} />
+                        <Metric label="Tip deflection" value={`${fmt(topo.deflectionMm, 3)} mm`} hint={`${fmt(topo.stiffnessNmm, 0)} N/mm`} />
+                        <Metric label="Peak stress" value={`${fmt(topo.maxStressMPa, 2)} MPa`} hint={`p99 ${fmt(topo.p99StressMPa, 2)} MPa`} />
+                      </div>
+                      <div className={`inline-note ${topo.feasible ? 'good' : 'warn'}`}>
+                        {topo.feasible ? <Check size={13} /> : <TriangleAlert size={13} />}
+                        {topo.feasible ? `Meets the ${genTargetSF}× effective-yield target at element-centroid stress.` : `Below ${genTargetSF}× target — increase material budget, reduce load or change material.`}
                       </div>
                       <div className="property-rows compact">
-                        <div><span>Second moment I</span><b>{fmt(selectedCandidate.secondMomentMm4, 0)} mm⁴</b></div>
-                        <div><span>Section modulus</span><b>{fmt(selectedCandidate.secondMomentMm4 / selectedCandidate.extremeFiberMm, 0)} mm³</b></div>
-                        <div><span>Volume estimate</span><b>{fmt(selectedCandidate.volumeMm3, 0)} mm³</b></div>
-                        <div><span>Material</span><b>{genMaterial.name}</b></div>
+                        <div><span>Optimal topology</span><b>{topo.gridLabel} Q4 elements</b></div>
+                        <div><span>Active elements</span><b>{fmtInt(topo.activeCount)} of {fmtInt(topo.nelx * topo.nely)}</b></div>
+                        <div><span>Extruded volume</span><b>{fmt((topo.activeCount * (topo.lengthMm / topo.nelx) * (topo.heightMm / topo.nely) * topo.thicknessMm), 0)} mm³</b></div>
+                        <div><span>Convergence</span><b>{topo.iterations} it · Δρ {topo.convergence.toFixed(3)}</b></div>
+                        <div><span>Material</span><b>{topo.material.name}</b></div>
                       </div>
                     </>
                   )}
+
                   <div className="section-actions">
-                    <button className="btn btn-dark btn-wide" onClick={() => generatedGeometry && selectedCandidate && downloadText(`SimBase_${selectedCandidate.id}.stl`, geometryToAsciiStl(generatedGeometry, `SimBase_${selectedCandidate.id}`), 'model/stl')} disabled={!generatedGeometry}>
-                      <Download size={14} /> Export selected STL
+                    <button className="btn btn-dark btn-wide" onClick={() => topo && downloadTopologyStl(topo)} disabled={!topo || topoBusy}>
+                      <Download size={14} /> Export topology STL
                     </button>
-                    <button className="btn btn-wide" onClick={() => { setSelectedCandidateId(candidates[0]?.id ?? null) }} disabled={!candidates.length}>
-                      <Sparkles size={14} /> Reset to lightest
+                    <button className="btn btn-wide" onClick={() => setTopoRunToken((v) => v + 1)} disabled={topoBusy}>
+                      <Sparkles size={14} /> Run topology again
                     </button>
                   </div>
-                  <div className="inspector-foot-note">Generative screening uses a cantilevered composite-section beam model (root moment F·L). It is a concept filter, not FEA. Validate the exported part with the real load case, print orientation and test.</div>
+                  <div className="inspector-foot-note">Actual SIMP topology optimisation: 2D plane-stress Q4 elements, density filter, SIMP penalty 3, optimality-criteria update, then extrusion to depth. Output is a voxel-boundary solid — not smoothed. Stress uses element-centroid von Mises; validate with FEA and physical tests.</div>
                 </>
               )}
             </aside>

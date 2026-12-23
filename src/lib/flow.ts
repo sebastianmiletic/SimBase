@@ -174,6 +174,26 @@ export function extractAxisymmetricSlice(
       if (!insideSolid) active[j * nr + i] = 1
     }
   }
+  // Empty axial rows can occur where the outer shell has slots/windows but the bore is still open.
+  // Bridge an interior empty row by the intersection of the nearest solid-bounded fluid rows above and below.
+  const rowCount = new Array<number>(nz).fill(0)
+  for (let j = 0; j < nz; j++) {
+    let c = 0
+    for (let i = 0; i < nr; i++) c += active[j * nr + i]
+    rowCount[j] = c
+  }
+  for (let j = 0; j < nz; j++) {
+    if (rowCount[j] > 0) continue
+    let prev = j - 1
+    while (prev >= 0 && rowCount[prev] === 0) prev--
+    let next = j + 1
+    while (next < nz && rowCount[next] === 0) next++
+    if (prev >= 0 && next < nz) {
+      for (let i = 0; i < nr; i++) {
+        if (active[prev * nr + i] && active[next * nr + i]) active[j * nr + i] = 1
+      }
+    }
+  }
   return { grid: { nr, nz, active }, drMm: dr, dzMm: dz, rMaxMm: rMax, axialMinMm: axialMin, axialMaxMm: axialMax, mapping: { axisIndex, uIndex, vIndex }, centerU, centerV }
 }
 
@@ -197,6 +217,39 @@ export function runAxisymmetricFlow(geometry: THREE.BufferGeometry, stats: MeshS
   }
   if (bottomCount === 0 || topCount === 0) {
     throw new Error('No through-channel found on the axisymmetric cut plane. Use a single closed solid with a bore aligned to the selected flow axis.')
+  }
+
+  // Keep only the fluid component connected to the inlet and verify that it reaches the outlet.
+  {
+    const visited = new Uint8Array(n)
+    const queue: number[] = []
+    for (let i = 0; i < nr; i++) {
+      if (active[i]) {
+        visited[i] = 1
+        queue.push(i)
+      }
+    }
+    for (let qi = 0; qi < queue.length; qi++) {
+      const id = queue[qi]
+      const j = Math.floor(id / nr)
+      const i = id - j * nr
+      const neighbours = [i > 0 ? id - 1 : -1, i < nr - 1 ? id + 1 : -1, j > 0 ? id - nr : -1, j < nz - 1 ? id + nr : -1]
+      for (const nb of neighbours) {
+        if (nb >= 0 && active[nb] && !visited[nb]) {
+          visited[nb] = 1
+          queue.push(nb)
+        }
+      }
+    }
+    let reachableOutlet = 0
+    for (let i = 0; i < nr; i++) {
+      const id = (nz - 1) * nr + i
+      if (active[id] && visited[id]) reachableOutlet++
+    }
+    if (reachableOutlet === 0) {
+      throw new Error('The extracted channel is disconnected between inlet and outlet. Check the flow axis or use a single through-bore solid.')
+    }
+    for (let id = 0; id < n; id++) if (active[id] && !visited[id]) active[id] = 0
   }
 
   const kCell = new Float64Array(n)

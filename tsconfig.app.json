@@ -19,5 +19,5 @@
     "types": ["vite/client"]
   },
   "include": ["src"],
-  "exclude": ["src/lib/selftest.ts"]
+  "exclude": ["src/lib/selftest.ts", "src/lib/topology_selftest.ts"]
 }

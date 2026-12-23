@@ -1,6 +1,6 @@
 # SimBase
 
-A browser engineering workbench for **axisymmetric laminar flow**, **butane-vapour properties**, **pressure-vessel and tensile screening**, and **generative ribbed-bracket design**. Import an STL/OBJ, inspect the mesh, solve a reduced-order flow field through an axisymmetric through-bore, screen strength in printed or metal materials, and export a generative design as STL.
+A browser engineering workbench for **axisymmetric laminar flow**, **butane-vapour properties**, **pressure-vessel and tensile screening**, and **SIMP topology optimisation**. Import an STL/OBJ, inspect the mesh, solve a reduced-order flow field through an axisymmetric through-bore, screen strength in printed or metal materials, and generate a stiff cantilever topology under a material budget.
 
 **Live demo:** https://sebastianmiletic.github.io/SimBase/
 
@@ -18,7 +18,7 @@ A browser engineering workbench for **axisymmetric laminar flow**, **butane-vapo
   - thin-wall pressure-vessel screen using butane saturation pressure (gauge) → hoop, axial and von Mises stress, effective-yield safety factor;
   - tensile-coupon check from force / cross-section;
   - electrostatic/process note per material and imported-model mass.
-- **Generative ribbed cantilever.** Explores 3–8 ribs, 1.2–5.4 mm rib thickness and 10–50 mm rib height; ranks feasible candidates by mass under a target safety factor; reports bending stress, second moment, tip deflection and stiffness; exports an ASCII STL.
+- **Actual generative design — SIMP topology optimisation.** A 2D plane-stress Q4 cantilever design domain (left edge fixed, tip load split at the right edge) is optimised with density filtering, SIMP penalisation, optimality-criteria updates and 64 iterations. The density field is thresholded, cleaned to its connected load-bearing structure and extruded to depth as a voxel-boundary STL. Reports mass, stiffness, tip deflection, element-centroid peak stress and an effective-yield safety factor. The safety target is checked after optimisation; the active optimisation constraint is the material budget.
 
 ## Screens
 
@@ -31,7 +31,8 @@ A browser engineering workbench for **axisymmetric laminar flow**, **butane-vapo
 ```sh
 npm install
 npm run dev        # Vite development server
-npm test           # headless solver/material/generative self-test
+npm test           # flow, butane and SIMP topology self-tests
+npm run test:lightsaber  # optional local regression against local lightsaber/chamber STL files
 npm run build      # production build in dist/
 npm run preview    # serve dist/
 ```
@@ -47,6 +48,10 @@ simbase            # rebuilds, starts localhost on :4173 (or the next free port)
 
 Sample model: `public/samples/demo-nozzle.stl` — an axisymmetric stepped nozzle with a 1.2 → 2.5 → 1.6 mm radius bore and a 48 mm length. Use **Load demo nozzle** in the app.
 
+## Regression tests
+
+`npm test` runs the headless flow/thermo self-test and the SIMP topology self-test. `npm run test:lightsaber` is an optional local regression that imports existing lightsaber/nozzle STL files from the author's machine and checks axisymmetric flow on each available through-channel; it also verifies that solid caps and flame-arrestor plates are rejected when no bore exists. The current regression passes for the demo nozzle, `Tri Stage Nozzle Assembled.stl`, laminar chamber body/assembly, caps, collar and barrel; the perforated flame arrestor is correctly rejected because no centre-plane through-bore exists.
+
 ## Import guidance
 
 - Use a **single closed STL/OBJ** in millimetres with a through-bore.
@@ -61,7 +66,7 @@ This is a **concept-screening workbench**, not a certified CFD or FEA package.
 - Flow uses reduced-order axisymmetric Darcy flow; radial flow, inertia, turbulence, compressibility, multiphase flashing, free surfaces and combustion are not solved. The local permeability is calibrated to Poiseuille profiles and is most trustworthy for slender through-bores.
 - Roper flame height is an empirical free-jet estimate; it does not model a screen, co-flow shroud, confinement or soot. The well-known tension between needle-scale orifices and a tall laminar flame is shown directly in the orifice table.
 - Pressure-vessel stress is thin-wall membrane theory; it ignores openings, threads, layer lines, creep, buckling and stress concentrations. Printed PA-CF uses a 0.55 effective-strength knockdown; verify with coupons in the real print orientation.
-- Generative design uses a composite-section cantilever beam model (base plate + parallel ribs) — a mass/stiffness/stress screen, not topology optimisation or FEA. STL export is the generated block geometry.
+- Generative design is a 2.5D SIMP topology optimisation (Q4 plane-stress elements, density filter r = 1.5, SIMP p = 3, OC update). It extrudes a thresholded voxel field, not a smooth boundary-representation topology. Stress is an element-centroid screen, not full 3D FEA; the active optimisation constraint is the material budget and the safety factor is a post-check. Validate the exported STL with the real load case and physical test.
 - Material values are typical screening values, not design allowables. Static guidance is qualitative; validate surface resistance/continuity and ground paths.
 
 ## Roadmap
@@ -69,7 +74,7 @@ This is a **concept-screening workbench**, not a certified CFD or FEA package.
 - Full 3D laminar Navier–Stokes / immersed-boundary solver and mesh adaptivity.
 - Multiphase butane vaporisation / flashing and phase-distribution model.
 - Co-flow shroud, preheat vaporiser, fin thermal resistance and hydrostatic fill/overfill calculators.
-- FEA-style stress screening on imported geometry and topology optimisation.
+- FEA-style stress screening on imported geometry, stress-constrained topology optimisation and smooth iso-surface extraction.
 - Test log/report export and shareable project files.
 
 ## Project layout
@@ -82,8 +87,10 @@ src/lib/butane.ts           butane properties, Roper, orifice table, vessel stre
 src/lib/materials.ts        printed / metal material cards
 src/lib/mesh.ts             STL/OBJ import + volume/area stats
 src/lib/flow.ts             axisymmetric slice extraction + CG flow solver
-src/lib/generative.ts       rib search, beam screening, STL export
+src/lib/topology.ts         SIMP topology optimisation, voxel extrusion, STL export
 src/lib/selftest.ts         headless numerical smoke test
+src/lib/topology_selftest.ts SIMP topology + STL smoke test
+scripts/lightsaber_regression.ts  optional local STL regression
 public/samples/             demo nozzle STL
 ```
 
