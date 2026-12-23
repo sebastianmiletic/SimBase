@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "SimBase \u2014 browser workbench for laminar flow, butane thermodynamics, strength screening and generative design.",
+  "description": "SimBase — browser workbench for laminar flow, butane thermodynamics, strength screening and generative design.",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "tsc -b && vite build",
@@ -20,6 +20,7 @@
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
     "lucide-react": "^1.95.0",
+    "occt-import-js": "^0.0.23",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "three": "^0.188.0"

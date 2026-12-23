@@ -1,6 +1,8 @@
 # SimBase
 
-A browser engineering workbench for **axisymmetric laminar flow**, **butane-vapour properties**, **pressure-vessel and tensile screening**, and **SIMP topology optimisation**. Import an STL/OBJ, inspect the mesh, solve a reduced-order flow field through an axisymmetric through-bore, screen strength in printed or metal materials, and generate a stiff cantilever topology under a material budget.
+A local-first engineering workbench for **geometry preparation, axisymmetric laminar flow, butane-vapour properties, pressure-vessel screening and SIMP topology optimisation**. Import STL, OBJ, PLY, 3MF, GLTF/GLB, STEP or IGES; inspect bodies and mesh health; select mesh objects, faces, edges and vertices; solve a reduced-order flow field; and generate a topology-optimised solid.
+
+> **Stage 1 status:** geometry engine + professional workbench UI are implemented. General 3D CFD (OpenFOAM/SU2), CalculiX FEA and Gmsh meshing are not yet installed/working on this machine — see [docs/AUDIT.md](docs/AUDIT.md) and [docs/ROADMAP.md](docs/ROADMAP.md). No unavailable solver is represented with synthetic data.
 
 **Live demo:** https://sebastianmiletic.github.io/SimBase/
 
@@ -8,7 +10,9 @@ A browser engineering workbench for **axisymmetric laminar flow**, **butane-vapo
 
 ## What works
 
-- **Import STL / OBJ** in the browser. Files stay local; nothing is uploaded. Computes envelope, volume, surface area, triangle count, and mass estimates for PA-CF, aluminium 6061-T6, brass C360 and stainless 316.
+- **Import 10 formats:** STL, OBJ, PLY, 3MF, GLTF, GLB, STEP, STP, IGES, IGS. STEP/IGES are tessellated in-browser with OpenCascade WASM. Files stay local.
+- **Geometry engine:** multi-body component tree, hide/isolate, weld & clean repair, mesh diagnostics (boundary edges, non-manifold edges, degenerate triangles, connected shells, watertightness), volume/area/envelope, material mass estimates.
+- **Mesh selection:** Object / Face / Edge / Vertex picking with local coordinates, triangle/edge IDs and dimensions. Selection is triangle-mesh level, not CAD B-rep topological naming.
 - **Laminar flow on an imported body.** Extracts a radial–axial slice through the solid, detects the internal through-channel, and solves incompressible Darcy pressure with a conjugate-gradient solver on a finite-volume grid.
   - Local permeability follows the exact **Hagen–Poiseuille** radial profile: tube `k(r)=(R²−r²)/4`, annulus `k(r)=[R_o²−r²−(R_o²−R_i²)ln(R_o/r)/ln(R_o/R_i)]/4`.
   - Outputs pressure drop, peak/mean pore speed, minimum flow area, area-based Reynolds number, CG iterations/residual, a slice heat-map and an optional 3D cutaway flow overlay.
@@ -85,7 +89,7 @@ src/components/Viewer.tsx   three.js / R3F viewport
 src/components/FlowField.tsx 2D slice canvas
 src/lib/butane.ts           butane properties, Roper, orifice table, vessel stress
 src/lib/materials.ts        printed / metal material cards
-src/lib/mesh.ts             STL/OBJ import + volume/area stats
+src/lib/mesh.ts             STL/OBJ/PLY/3MF/GLTF/GLB + STEP/IGES OCCT import, diagnostics, repair
 src/lib/flow.ts             axisymmetric slice extraction + CG flow solver
 src/lib/topology.ts         SIMP topology optimisation, voxel extrusion, STL export
 src/lib/selftest.ts         headless numerical smoke test
@@ -93,6 +97,14 @@ src/lib/topology_selftest.ts SIMP topology + STL smoke test
 scripts/lightsaber_regression.ts  optional local STL regression
 public/samples/             demo nozzle STL
 ```
+
+## Stage 1 verification
+
+- `npm run build` passes with OCCT WASM bundled.
+- `npm test` passes flow/thermo and SIMP topology tests.
+- Multi-body STEP assembly import verified: 10 named bodies, selection, hide and health report.
+- 3MF, OBJ, PLY and STL import verified; demo nozzle remains watertight.
+- Full browser interaction test passed with zero console errors.
 
 ## License
 

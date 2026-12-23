@@ -5,7 +5,10 @@ import {
   ChevronRight,
   Download,
   Droplets,
+  Eye,
+  EyeOff,
   FileBox,
+  Focus,
   FlaskConical,
   Gauge,
   Info,
@@ -21,9 +24,9 @@ import {
   Waves,
   Wind,
 } from 'lucide-react'
-import { Viewer } from './components/Viewer'
+import { Viewer, type PickedFeature, type ViewerPart } from './components/Viewer'
 import { FlowField } from './components/FlowField'
-import { loadSampleModel, parseModelBuffer, meshMassGrams, type LoadedModel } from './lib/mesh'
+import { loadSampleModel, parseModelBuffer, meshMassGrams, repairModelComponents, summarizeDiagnostics, type LoadedModel, type MeshSelectionMode } from './lib/mesh'
 import {
   butaneProps,
   burnTimeMinForMass,
@@ -66,7 +69,7 @@ const PAGE_META: Record<Tab, { kicker: string; title: string; description: strin
   model: {
     kicker: '01 / GEOMETRY',
     title: 'Model in. Understand its envelope.',
-    description: 'Import an STL or OBJ. SimBase extracts mesh bounds, volume, mass by material and prepares the axisymmetric slice used by the flow bench.',
+    description: 'Import STL, OBJ, PLY, 3MF, GLTF/GLB, STEP or IGES. Inspect bodies, mesh health, volume and mass; select mesh elements and prepare the axisymmetric flow slice.',
   },
   flow: {
     kicker: '02 / LAMINAR FLOW',
@@ -144,6 +147,12 @@ export default function App() {
   const [importBusy, setImportBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
+  const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set())
+  const [isolatedId, setIsolatedId] = useState<string | null>(null)
+  const [selectedPartId, setSelectedPartId] = useState<string | null>(null)
+  const [selectionMode, setSelectionMode] = useState<MeshSelectionMode>('body')
+  const [picked, setPicked] = useState<PickedFeature | null>(null)
+  const [meshNotice, setMeshNotice] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
   const [qLpm, setQLpm] = useState(0.1)
@@ -180,17 +189,27 @@ export default function App() {
   const material = MATERIAL_BY_ID[materialId]
   const genMaterial = MATERIAL_BY_ID[genMaterialId]
 
+  const registerModel = (loaded: LoadedModel) => {
+    setModel(loaded)
+    setHiddenIds(new Set())
+    setIsolatedId(null)
+    setSelectedPartId(null)
+    setPicked(null)
+    setSelectionMode('body')
+    setMeshNotice(null)
+    setFlow(null)
+    setFlowError(null)
+    setTab('model')
+  }
+
   const openFile = async (file: File) => {
     setImportBusy(true)
     setError(null)
     try {
-      if (!/\.(stl|obj)$/i.test(file.name)) throw new Error('Use an STL or OBJ file.')
+      if (!/\.(stl|obj|ply|3mf|gltf|glb|step|stp|iges|igs)$/i.test(file.name)) throw new Error('Use STL, OBJ, PLY, 3MF, GLTF/GLB, STEP or IGES.')
       const buffer = await file.arrayBuffer()
       const loaded = await parseModelBuffer(buffer, file.name)
-      setModel(loaded)
-      setFlow(null)
-      setFlowError(null)
-      setTab('model')
+      registerModel(loaded)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The model could not be read.')
     } finally {
@@ -216,10 +235,7 @@ export default function App() {
     setError(null)
     try {
       const loaded = await loadSampleModel('./samples/demo-nozzle.stl', 'demo-nozzle.stl')
-      setModel(loaded)
-      setFlow(null)
-      setFlowError(null)
-      setTab('model')
+      registerModel(loaded)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load the sample.')
     } finally {
@@ -317,8 +333,37 @@ export default function App() {
     return buildFlowColoredGeometry(model.geometry, flow)
   }, [model, flow])
 
+  const visibleParts = useMemo<ViewerPart[]>(() => {
+    if (!model) return []
+    return model.components
+      .filter((component) => !hiddenIds.has(component.id) && (!isolatedId || component.id === isolatedId))
+      .map((component) => ({ id: component.id, name: component.name, geometry: component.geometry }))
+  }, [model, hiddenIds, isolatedId])
+
   const activeGeometry = tab === 'generative' ? generatedGeometry : model?.geometry ?? null
   const isGenerative = tab === 'generative'
+  const hasStageGeometry = !!activeGeometry && (isGenerative || !model || visibleParts.length > 0)
+  const togglePart = (id: string) => {
+    setHiddenIds((previous) => {
+      const next = new Set(previous)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+  const toggleIsolate = (id: string) => {
+    setIsolatedId((previous) => (previous === id ? null : id))
+    setSelectedPartId(id)
+    setPicked(null)
+  }
+  const repairMesh = () => {
+    if (!model) return
+    const repaired = repairModelComponents(model)
+    setModel(repaired)
+    setPicked(null)
+    setMeshNotice(repaired.diagnostics.watertight ? 'Mesh welded and cleaned — now watertight.' : 'Mesh welded and cleaned; remaining defects listed.')
+    setTab('model')
+  }
   const engineBusy = tab === 'generative' ? topoBusy : flowBusy
   const engineText = tab === 'generative'
     ? topoBusy
@@ -391,10 +436,42 @@ export default function App() {
           <span className="project-icon"><FileBox size={17} strokeWidth={1.6} /></span>
           <span className="project-copy">
             <span className="project-name">{model ? model.name : 'No model loaded'}</span>
-            <span className="project-meta">{model ? `${model.format.toUpperCase()} · ${fmtInt(model.stats.triangles)} tris` : 'STL / OBJ · local only'}</span>
+            <span className="project-meta">{model ? `${model.format.toUpperCase()} · ${fmtInt(model.stats.triangles)} tris · ${model.components.length} ${model.components.length === 1 ? 'body' : 'bodies'}` : '10 formats · local only'}</span>
           </span>
           <Upload size={13} className="project-upload" />
         </button>
+
+        {model && (
+          <div className="component-browser">
+            <div className="component-head">
+              <span className="nav-label">Components</span>
+              {isolatedId && <button className="link-btn" onClick={() => setIsolatedId(null)}>Show all</button>}
+            </div>
+            <div className="component-list">
+              {model.components.map((component, index) => {
+                const hidden = hiddenIds.has(component.id) || (!!isolatedId && isolatedId !== component.id)
+                const active = selectedPartId === component.id
+                return (
+                  <div key={component.id} className={`component-row ${active ? 'on' : ''} ${hidden ? 'dim' : ''}`}>
+                    <button className="component-main" onClick={() => { setSelectedPartId(component.id); setSelectionMode('body'); setPicked(null) }}>
+                      <span className="component-swatch" style={{ background: active ? 'var(--accent)' : '#6a7f85' }} />
+                      <span className="component-copy">
+                        <span className="component-name">{component.name}</span>
+                        <span className="component-meta">{fmtInt(component.stats.triangles)} tris · {component.diagnostics.watertight ? 'closed' : summarizeDiagnostics(component.diagnostics)}</span>
+                      </span>
+                    </button>
+                    <button className="icon-btn" aria-label={hidden ? 'Show component' : 'Hide component'} title={hidden ? 'Show component' : 'Hide component'} onClick={() => togglePart(component.id)}>
+                      {hidden ? <EyeOff size={13} /> : <Eye size={13} />}
+                    </button>
+                    <button className={`icon-btn ${isolatedId === component.id ? 'active' : ''}`} aria-label="Isolate component" title="Isolate component" onClick={() => toggleIsolate(component.id)}>
+                      <Focus size={13} />
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )}
 
         <div className="sidebar-foot">
           <div className="session-line"><span className="live-dot" /> Local session · nothing uploaded</div>
@@ -446,17 +523,31 @@ export default function App() {
               onDragLeave={() => setDragging(false)}
               onDrop={onDrop}
             >
-              {activeGeometry ? (
+              {hasStageGeometry ? (
                 <Viewer
-                  key={`${model?.name ?? 'generated'}-${isGenerative ? 'gen' : tab}`}
+                  key={`${model?.name ?? 'generated'}-${model?.stats.triangles ?? ''}-${isGenerative ? 'gen' : tab}`}
                   geometry={activeGeometry}
+                  parts={!isGenerative ? visibleParts : undefined}
                   flowGeometry={!isGenerative ? flowGeometry : null}
                   overlay={!isGenerative && tab === 'flow' && overlay && !!flowGeometry}
                   cutaway={!isGenerative && cutaway}
                   planeY={model?.stats.center.y ?? 0}
                   dark={false}
                   compact={isGenerative}
+                  selectionMode={!isGenerative ? selectionMode : undefined}
+                  selectedPartId={selectedPartId}
+                  selection={picked}
+                  onPick={!isGenerative ? (hit) => { setPicked(hit); if (hit) setSelectedPartId(hit.partId) } : undefined}
                 />
+              ) : model && !isGenerative ? (
+                <div className="empty-state">
+                  <div className="empty-icon"><EyeOff size={26} strokeWidth={1.4} /></div>
+                  <h2>All bodies hidden</h2>
+                  <p>Show a component from the project browser to inspect it.</p>
+                  <div className="empty-actions">
+                    <button className="btn btn-dark" onClick={() => { setHiddenIds(new Set()); setIsolatedId(null) }}><Eye size={14} /> Show all bodies</button>
+                  </div>
+                </div>
               ) : isGenerative ? (
                 <div className="empty-state">
                   <div className="empty-icon"><Sparkles size={26} strokeWidth={1.4} /></div>
@@ -468,7 +559,7 @@ export default function App() {
                 <div className="empty-state">
                   <div className="empty-icon"><FileBox size={28} strokeWidth={1.4} /></div>
                   <h2>Drop a model to begin</h2>
-                  <p>STL or OBJ · single solid · millimetres</p>
+                  <p>STL · OBJ · PLY · 3MF · GLTF/GLB · STEP · IGES · millimetres</p>
                   <div className="empty-actions">
                     <button className="btn btn-dark" onClick={() => inputRef.current?.click()}><Upload size={14} /> Import model</button>
                     <button className="btn btn-ghost" onClick={() => void loadDemo()}><Play size={13} /> Load demo nozzle</button>
@@ -477,7 +568,7 @@ export default function App() {
                 </div>
               )}
 
-              {activeGeometry && (
+              {hasStageGeometry && (
                 <>
                   <div className="stage-controls">
                     {isGenerative ? (
@@ -488,6 +579,13 @@ export default function App() {
                         {tab === 'flow' && (
                           <button className={`stage-toggle ${overlay ? 'on' : ''}`} onClick={() => { setOverlay((v) => !v); setCutaway(true) }} disabled={!flowGeometry}><Waves size={12} /> Flow overlay</button>
                         )}
+                        {tab === 'model' && (
+                          <div className="stage-mode" role="group" aria-label="Selection mode">
+                            {(['body', 'face', 'edge', 'vertex'] as MeshSelectionMode[]).map((mode) => (
+                              <button key={mode} className={selectionMode === mode ? 'on' : ''} onClick={() => { setSelectionMode(mode); setPicked(null) }}>{mode === 'body' ? 'Object' : mode[0].toUpperCase() + mode.slice(1)}</button>
+                            ))}
+                          </div>
+                        )}
                       </>
                     )}
                   </div>
@@ -495,7 +593,7 @@ export default function App() {
                     {isGenerative ? (
                       <span>{topo ? `${topo.gridLabel} elements · ${fmt(topo.volumeFractionActual * 100, 1)}% material · t ${fmt(topo.thicknessMm, 1)} mm` : 'SIMP · Q4 plane stress'}</span>
                     ) : (
-                      <span>{flowAxis.toUpperCase()} axis · {flow ? `${flow.nr} × ${flow.nz} grid` : 'ready'}</span>
+                      <span>{model ? `${model.components.length} ${model.components.length === 1 ? 'body' : 'bodies'} · ${fmtInt(model.stats.triangles)} tris · ${model.diagnostics.watertight ? 'watertight' : 'mesh defects'}` : `${flowAxis.toUpperCase()} axis · ready`}</span>
                     )}
                   </div>
                   {tab === 'flow' && flow && (
@@ -508,7 +606,7 @@ export default function App() {
                   {isGenerative && topoBusy && topo && (
                     <div className="stage-progress"><span className="spinner" /> Re-optimising topology · {Math.round(topoProgress * 100)}%</div>
                   )}
-                  {dragging && <div className="drop-shade">Release to load STL / OBJ</div>}
+                  {dragging && <div className="drop-shade">Release to import a model</div>}
                 </>
               )}
             </section>
@@ -518,7 +616,7 @@ export default function App() {
                 <>
                   <div className="inspector-head">
                     <span className="eyebrow">Mesh report</span>
-                    <span className="mono-tag">{model ? model.format.toUpperCase() : '—'}</span>
+                    <span className="mono-tag">{model ? `${model.format.toUpperCase()} · ${model.components.length} ${model.components.length === 1 ? 'body' : 'bodies'}` : '—'}</span>
                   </div>
                   {model ? (
                     <>
@@ -528,6 +626,41 @@ export default function App() {
                         <Metric label="Triangles" value={fmtInt(model.stats.triangles)} hint={`${fmtInt(model.stats.vertices)} vertices`} />
                         <Metric label="Envelope" value={`${fmt(model.stats.size.x, 1)} × ${fmt(model.stats.size.y, 1)} × ${fmt(model.stats.size.z, 1)}`} hint="mm · X × Y × Z" />
                       </div>
+
+                      <div className="section-block">
+                        <div className="block-head"><span>Mesh health</span><span className="block-hint">{model.diagnostics.watertight ? 'closed' : 'needs attention'}</span></div>
+                        <div className={`inline-note ${model.diagnostics.watertight ? 'good' : 'warn'}`}>
+                          {model.diagnostics.watertight ? <Check size={13} /> : <TriangleAlert size={13} />}
+                          {model.diagnostics.watertight ? 'Watertight on the welded mesh — 0 boundary / non-manifold edges.' : summarizeDiagnostics(model.diagnostics)}
+                        </div>
+                        <div className="property-rows compact">
+                          <div><span>Boundary edges</span><b>{fmtInt(model.diagnostics.boundaryEdges)}</b></div>
+                          <div><span>Non-manifold edges</span><b>{fmtInt(model.diagnostics.nonManifoldEdges)}</b></div>
+                          <div><span>Degenerate triangles</span><b>{fmtInt(model.diagnostics.degenerateTriangles)}</b></div>
+                          <div><span>Connected shells</span><b>{fmtInt(model.diagnostics.shells)}</b></div>
+                          <div><span>Units</span><b>millimetres · assumed</b></div>
+                        </div>
+                        {!model.diagnostics.watertight && (
+                          <button className="btn btn-wide" onClick={repairMesh}><Sparkles size={14} /> Weld & clean mesh</button>
+                        )}
+                        {meshNotice && <div className="inline-note">{meshNotice}</div>}
+                      </div>
+
+                      {picked && (
+                        <div className="section-block">
+                          <div className="block-head"><span>Mesh selection</span><span className="block-hint">{picked.type}</span></div>
+                          <div className="property-rows compact">
+                            <div><span>Body</span><b>{model.components.find((c) => c.id === picked.partId)?.name ?? picked.partName}</b></div>
+                            <div><span>{picked.type === 'vertex' ? 'Vertex triangle' : picked.type === 'edge' ? 'Edge triangle' : picked.type === 'face' ? 'Face triangle' : 'Triangle'}</span><b>{picked.elementId ? `T${fmtInt(picked.elementId)}` : '—'}</b></div>
+                            <div><span>Position (local)</span><b>{picked.coordinates.map((v) => fmt(v, 2)).join(', ')} mm</b></div>
+                            {picked.areaMm2 !== undefined && <div><span>Triangle area</span><b>{fmt(picked.areaMm2, 3)} mm²</b></div>}
+                            {picked.type === 'edge' && picked.vertices && picked.vertices.length === 2 && (
+                              <div><span>Edge length</span><b>{fmt(Math.hypot(picked.vertices[0][0] - picked.vertices[1][0], picked.vertices[0][1] - picked.vertices[1][1], picked.vertices[0][2] - picked.vertices[1][2]), 2)} mm</b></div>
+                            )}
+                          </div>
+                          <div className="inspector-foot-note">Selection is on the tessellated simulation mesh (element IDs). NURBS/B-rep face IDs require a CAD kernel and are not preserved by STL/OBJ.</div>
+                        </div>
+                      )}
 
                       <div className="section-block">
                         <div className="block-head"><span>Material mass</span><span className="block-hint">from mesh volume</span></div>
@@ -562,8 +695,8 @@ export default function App() {
                     <div className="side-empty">
                       <div className="side-empty-icon"><Layers size={20} strokeWidth={1.5} /></div>
                       <h3>No geometry yet</h3>
-                      <p>Load a single-solid STL with a through-bore to test the default flow path. SimBase assumes millimetres and Z as the flow axis for the demo.</p>
-                      <button className="btn btn-wide" onClick={() => inputRef.current?.click()}><Upload size={14} /> Import STL / OBJ</button>
+                      <p>Import STL, OBJ, PLY, 3MF, GLTF/GLB, STEP or IGES. For flow, use a single-solid body with a through-bore. SimBase assumes millimetres and Z as the flow axis.</p>
+                      <button className="btn btn-wide" onClick={() => inputRef.current?.click()}><Upload size={14} /> Import model</button>
                     </div>
                   )}
                 </>
@@ -596,6 +729,9 @@ export default function App() {
                     </div>
                   </div>
 
+                  {model && model.components.length > 1 && (
+                    <div className="inline-note warn"><TriangleAlert size={13} /> Multi-body model: the flow bench slices the combined mesh. Use a single-body through-bore for reliable results.</div>
+                  )}
                   {flowError && !flow && (
                     <div className="inline-note warn"><TriangleAlert size={13} /> {flowError}</div>
                   )}
@@ -815,7 +951,7 @@ export default function App() {
         </main>
       </div>
 
-      <input ref={inputRef} className="file-input" type="file" accept=".stl,.obj,model/stl,model/obj" onChange={onFileChange} />
+      <input ref={inputRef} className="file-input" type="file" accept=".stl,.obj,.ply,.3mf,.gltf,.glb,.step,.stp,.iges,.igs" onChange={onFileChange} />
     </div>
   )
 }
